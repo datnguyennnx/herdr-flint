@@ -1,0 +1,18 @@
+{
+  "name": "herdr-flints",
+  "place": "none",
+  "title": "Flints",
+  "description": "Calls the herdr-flints Rust helper for status and opens a split panel.",
+  "overlay": {
+    "kind": "dialog",
+    "width": 620,
+    "height": 420
+  },
+  "palette": [
+    {
+      "title": "Open Flints",
+      "command": "mod.open",
+      "args": { "name": "herdr-flints" }
+    }
+  ]
+}

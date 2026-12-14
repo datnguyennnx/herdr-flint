@@ -1,0 +1,14 @@
+[package]
+name = "herdr-flints"
+version = "0.1.0"
+edition = "2021"
+description = "Std-only helper binary for the herdr-flints Herdr app mod starter"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "herdr-flints"
+path = "src/main.rs"
+
+[profile.release]
+strip = true
