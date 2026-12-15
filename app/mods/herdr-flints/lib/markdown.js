@@ -1,4 +1,3 @@
-import { div } from "gpui-kit";
 import { v_flex, TextView, Editor } from "gpui-base";
 
 const FENCE = /```([^\n]*)\n([\s\S]*?)(?:\n```|$)/g;
@@ -54,11 +53,10 @@ export function codeElement(theme, id, lang, state, lineCount) {
   const lines = Math.min(Math.max(1, lineCount), 14);
   return v_flex()
     .id(id)
-    .gap(4)
+    .gap(10)
     .p(10)
     .rounded(8)
     .bg(theme.background)
-    .child(div().text_size(10).text_color(theme.dim).child(lang || "text"))
     .child(
       v_flex()
         .h(lines * 18 + 12)

@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { theme, props, panes, run, closeOverlay, focused, window } from "herdr";
+import { theme, props, panes, run, closeOverlay, focused, window, exec } from "herdr";
 import { callHelper, helperError, reason } from "./lib/helper.js";
 import { renderList } from "./views/list.js";
 import { renderDetail, prepareDetail } from "./views/detail.js";
@@ -8,6 +8,16 @@ import { renderDetail, prepareDetail } from "./views/detail.js";
 const NO_PANE = "Open this panel next to a terminal pane.";
 const DOWN_KEYS = new Set(["down", "arrowdown", "j"]);
 const UP_KEYS = new Set(["up", "arrowup", "k"]);
+const LIST_STALE_MS = 10000;
+const DETAIL_STALE_MS = 60000;
+const CACHE_CAP = 20;
+const CACHE = (globalThis[Symbol.for("herdr.flints.cache.v1")] ??= { list: new Map(), detail: new Map() });
+
+function cachePut(map, key, value) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > CACHE_CAP) map.delete(map.keys().next().value);
+}
 
 function viewProps() {
   return props() ?? {};
@@ -37,7 +47,7 @@ export default class FlintsPanel extends View {
     if (!this.isDetail) {
       this.poll = cx.timer.every(30000, (tick) => {
         if (window()?.visible === false) return;
-        if (!this.state.loading) this.load(tick);
+        if (!this.state.loading) this.load(tick, { force: true });
       });
     }
   }
@@ -55,30 +65,60 @@ export default class FlintsPanel extends View {
     return ["preview", ["--number", String(this.number)], this.cwdValue];
   }
 
-  load(cx) {
+  load(cx, { force = false } = {}) {
     const generation = (this.generation += 1);
-    this.state = { ...this.state, loading: true, error: null };
-    cx.notify();
+    const cwd = this.cwdValue;
+    const cache = this.isDetail ? CACHE.detail : CACHE.list;
+    const key = this.isDetail ? `${cwd}#${this.number}` : cwd;
+    const staleMs = this.isDetail ? DETAIL_STALE_MS : LIST_STALE_MS;
+    const cached = cwd ? cache.get(key) : null;
     const request = this.request();
+
+    if (cached) {
+      this.showCached(cached);
+      cx.notify();
+      if (!force && Date.now() - cached.at < staleMs) return;
+    }
+
     if (!request) {
+      if (cached) return;
       const error = this.isDetail ? "This pane lost its issue number." : NO_PANE;
       this.state = { ...this.state, loading: false, error };
       cx.notify();
       return;
     }
 
+    if (!cached) {
+      this.state = { ...this.state, loading: true, error: null };
+      cx.notify();
+    }
+
     cx.spawn(async (spawned) => {
       const payload = await callHelper(...request);
       if (generation !== this.generation) return;
+      if (!payload.ok && cached) return;
       const next = this.applyPayload(payload);
       if (this.isDetail) {
+        if (next.issue) cachePut(cache, key, { issue: next.issue, at: Date.now() });
         const content = next.issue ? prepareDetail(theme(), next.issue) : { blocks: [], codeStates: [] };
         this.state = { ...next, ...content };
       } else {
+        cachePut(cache, key, { repo: next.repo, items: next.items, at: Date.now() });
         this.state = next;
       }
       spawned.notify();
     });
+  }
+
+  showCached(cached) {
+    if (this.isDetail) {
+      const content = prepareDetail(theme(), cached.issue);
+      this.state = { ...this.state, loading: false, error: null, issue: cached.issue, ...content };
+      return;
+    }
+    const items = cached.items;
+    const selected = Math.min(this.state.selected, Math.max(items.length - 1, 0));
+    this.state = { ...this.state, loading: false, error: null, repo: cached.repo, items, selected };
   }
 
   applyPayload(payload) {
@@ -174,10 +214,21 @@ export default class FlintsPanel extends View {
 
   actions(t) {
     return {
-      refresh: (cx) => this.load(cx),
+      refresh: (cx) => this.load(cx, { force: true }),
       open: (index, cx) => this.open(index, cx),
       chip: (label, onClick) => chip(t, label, onClick),
       dim: (label) => dim(t, label),
+      openAuthor: (login, cx) => {
+        if (!login) return;
+        cx.spawn(async (spawned) => {
+          try {
+            await exec("open", ["https://github.com/" + login]);
+          } catch (err) {
+            this.fail(err, spawned);
+            spawned.notify();
+          }
+        });
+      },
     };
   }
 

@@ -30,7 +30,7 @@ fn gh_args(repo: &Repo, number: u64) -> Vec<String> {
         "--repo".to_string(),
         repo.slug(),
         "--json".to_string(),
-        "number,title,body,author,labels,state,url".to_string(),
+        "number,title,body,author,labels,state,url,createdAt".to_string(),
     ]
 }
 
