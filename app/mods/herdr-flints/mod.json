@@ -2,11 +2,11 @@
   "name": "herdr-flints",
   "place": "none",
   "title": "Flints",
-  "description": "Calls the herdr-flints Rust helper for status and opens a split panel.",
+  "description": "Lists open GitHub issues and previews them, with a split-panel shortcut.",
   "overlay": {
     "kind": "dialog",
-    "width": 620,
-    "height": 420
+    "width": 560,
+    "height": 0.75
   },
   "palette": [
     {
