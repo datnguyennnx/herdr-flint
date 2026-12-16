@@ -10,13 +10,15 @@ Commands:
   repo         Resolve the GitHub repository for a working directory
   issues       List open GitHub issues through gh
   preview      Show one GitHub issue through gh
+  prs          List open GitHub pull requests through gh
+  pr-preview   Show one GitHub pull request through gh
   help         Show this help (-h, --help)
 
 Options:
   --json       Accepted for explicit callers; JSON is the only format
   --cwd PATH   Repository directory (default: the process working directory)
-  --limit N    issues: open issues to fetch, 1-100 (default: 30)
-  --number N   preview: issue number to show
+  --limit N    issues, prs: open items to fetch, 1-100 (default: 30)
+  --number N   preview, pr-preview: number to show
   -h, --help   Show this help
 ";
 
@@ -48,6 +50,14 @@ pub fn run(mut args: impl Iterator<Item = String>, cwd: &Path, gh: &Path) -> i32
         },
         "preview" => match parse_preview_args(args, cwd) {
             Ok((repo_dir, number)) => features::preview::run(&repo_dir, gh, number),
+            Err(message) => usage_error(&message),
+        },
+        "prs" => match parse_prs_args(args, cwd) {
+            Ok((repo_dir, limit)) => features::prs::run(&repo_dir, gh, limit),
+            Err(message) => usage_error(&message),
+        },
+        "pr-preview" => match parse_pr_preview_args(args, cwd) {
+            Ok((repo_dir, number)) => features::pr_preview::run(&repo_dir, gh, number),
             Err(message) => usage_error(&message),
         },
         other => usage_error(&format!("unknown command `{other}`")),
@@ -149,19 +159,69 @@ fn parse_preview_args(
     }
 }
 
+fn parse_prs_args(
+    mut args: impl Iterator<Item = String>,
+    base: &Path,
+) -> Result<(PathBuf, u32), String> {
+    let mut repo_dir = base.to_path_buf();
+    let mut limit = 30;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => {}
+            "--cwd" => repo_dir = PathBuf::from(next_value(&mut args, "prs", "--cwd")?),
+            "--limit" => limit = parse_limit_for("prs", &next_value(&mut args, "prs", "--limit")?)?,
+            other => return Err(format!("prs: unexpected argument `{other}`")),
+        }
+    }
+    Ok((repo_dir, limit))
+}
+
+fn parse_pr_preview_args(
+    mut args: impl Iterator<Item = String>,
+    base: &Path,
+) -> Result<(PathBuf, u64), String> {
+    let mut repo_dir = base.to_path_buf();
+    let mut number: Option<u64> = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => {}
+            "--cwd" => repo_dir = PathBuf::from(next_value(&mut args, "pr-preview", "--cwd")?),
+            "--number" => {
+                number = Some(parse_number_for(
+                    "pr-preview",
+                    &next_value(&mut args, "pr-preview", "--number")?,
+                )?)
+            }
+            other => return Err(format!("pr-preview: unexpected argument `{other}`")),
+        }
+    }
+    match number {
+        Some(number) => Ok((repo_dir, number)),
+        None => Err("pr-preview: --number is required".to_string()),
+    }
+}
+
 fn parse_limit(raw: &str) -> Result<u32, String> {
+    parse_limit_for("issues", raw)
+}
+
+fn parse_limit_for(command: &str, raw: &str) -> Result<u32, String> {
     let value: u64 = raw.parse().map_err(|_| {
-        format!("issues: --limit wants a whole number between 1 and 100, got `{raw}`")
+        format!("{command}: --limit wants a whole number between 1 and 100, got `{raw}`")
     })?;
     Ok(value.clamp(1, 100) as u32)
 }
 
 fn parse_number(raw: &str) -> Result<u64, String> {
+    parse_number_for("preview", raw)
+}
+
+fn parse_number_for(command: &str, raw: &str) -> Result<u64, String> {
     let value: u64 = raw
         .parse()
-        .map_err(|_| format!("preview: --number wants a positive whole number, got `{raw}`"))?;
+        .map_err(|_| format!("{command}: --number wants a positive whole number, got `{raw}`"))?;
     if value == 0 {
-        return Err("preview: --number starts at 1".to_string());
+        return Err(format!("{command}: --number starts at 1"));
     }
     Ok(value)
 }
@@ -195,6 +255,8 @@ mod tests {
         assert!(USAGE.contains("repo"));
         assert!(USAGE.contains("issues"));
         assert!(USAGE.contains("preview"));
+        assert!(USAGE.contains("prs"));
+        assert!(USAGE.contains("pr-preview"));
     }
 
     #[test]
@@ -221,5 +283,44 @@ mod tests {
         assert_eq!(run_args(&["preview", "--number", "-3"]), 2);
         assert_eq!(run_args(&["preview", "--number", "abc"]), 2);
         assert_eq!(run_args(&["preview", "--number"]), 2);
+    }
+
+    #[test]
+    fn prs_args_clamp_and_reject_junk() {
+        let base = Path::new("/tmp/herdr-flints");
+        let args = |raw: &[&str]| parse_prs_args(raw.iter().map(|arg| arg.to_string()), base);
+        assert_eq!(args(&[]), Ok((base.to_path_buf(), 30)));
+        assert_eq!(
+            args(&["--limit", "0", "--cwd", "/srv/app"]),
+            Ok((PathBuf::from("/srv/app"), 1))
+        );
+        assert_eq!(args(&["--limit", "1000"]), Ok((base.to_path_buf(), 100)));
+        assert_eq!(args(&["--limit", "15"]), Ok((base.to_path_buf(), 15)));
+        assert!(args(&["--limit", "nope"]).is_err());
+        assert!(args(&["--limit"]).is_err());
+        assert!(args(&["--json", "extra"]).is_err());
+        assert_eq!(run_args(&["prs", "--limit", "nope"]), 2);
+        assert_eq!(run_args(&["prs", "--limit"]), 2);
+    }
+
+    #[test]
+    fn pr_preview_requires_a_positive_number() {
+        let base = Path::new("/tmp/herdr-flints");
+        let args =
+            |raw: &[&str]| parse_pr_preview_args(raw.iter().map(|arg| arg.to_string()), base);
+        assert_eq!(args(&["--number", "12"]), Ok((base.to_path_buf(), 12)));
+        assert_eq!(
+            args(&["--json", "--number", "7", "--cwd", "/srv/app"]),
+            Ok((PathBuf::from("/srv/app"), 7))
+        );
+        assert!(args(&[]).is_err());
+        assert!(args(&["--number", "0"]).is_err());
+        assert!(args(&["--number", "-3"]).is_err());
+        assert!(args(&["--number", "abc"]).is_err());
+        assert_eq!(run_args(&["pr-preview"]), 2);
+        assert_eq!(run_args(&["pr-preview", "--number", "0"]), 2);
+        assert_eq!(run_args(&["pr-preview", "--number", "-3"]), 2);
+        assert_eq!(run_args(&["pr-preview", "--number", "abc"]), 2);
+        assert_eq!(run_args(&["pr-preview", "--number"]), 2);
     }
 }

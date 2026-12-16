@@ -14,6 +14,8 @@ export const HELPER_ERRORS = {
 const KIND_FLAGS = {
   issues: ["issues", "--json"],
   preview: ["preview", "--json"],
+  prs: ["prs", "--json"],
+  "pr-preview": ["pr-preview", "--json"],
 };
 
 export function helperPath() {
@@ -22,7 +24,7 @@ export function helperPath() {
 
 function helperArgs(kind, extra, cwd) {
   const base = KIND_FLAGS[kind] ?? [kind, "--json"];
-  const limit = kind === "issues" ? ["--limit", String(LIMIT)] : [];
+  const limit = kind === "issues" || kind === "prs" ? ["--limit", String(LIMIT)] : [];
   return [...base, ...limit, ...extra, "--cwd", cwd];
 }
 

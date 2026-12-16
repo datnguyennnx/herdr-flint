@@ -1,5 +1,7 @@
 pub mod issues;
+pub mod pr_preview;
 pub mod preview;
+pub mod prs;
 pub mod repo;
 pub mod status;
 

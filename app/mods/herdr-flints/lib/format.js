@@ -53,3 +53,18 @@ export function issueTitle(item) {
 export function issueBody(issue) {
   return issue.body || "(no description)";
 }
+
+export function prTitle(pr) {
+  const title = pr?.title ?? "";
+  if (pr?.number == null) return title || "Pull request";
+  return `#${pr.number} ${title}`.trim();
+}
+
+export function prMeta(pr) {
+  const head = pr?.headRefName;
+  const base = pr?.baseRefName;
+  const branches = head && base ? `${head} → ${base}` : "";
+  return [pr?.isDraft ? "Draft" : "", pr?.author?.login, relativeTime(pr?.updatedAt), branches]
+    .filter(Boolean)
+    .join(" · ");
+}
