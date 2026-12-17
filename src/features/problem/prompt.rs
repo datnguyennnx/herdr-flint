@@ -225,12 +225,12 @@ fn push_report(out: &mut String, is_issue: bool, number: &str) {
     let _ = writeln!(out, "```markdown");
     let _ = writeln!(
         out,
-        "Hi @harbourlark, I looked back at the issue and reviewed your suggested fix. I applied the change and reran the tests — all good now."
+        "Hi @<login>, I looked back at the issue and reviewed your suggested fix. I applied the change and reran the tests — all good now."
     );
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "Proven commit: [4a6abd4d7e232334dc66cc428517bc86e61eec46](https://github.com/datnguyennnx/0xsignal/commit/4a6abd4d7e232334dc66cc428517bc86e61eec46)"
+        "Proven commit: [<full-sha>](https://github.com/<owner>/<repo>/commit/<full-sha>)"
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "Thank you a lot!");
@@ -311,7 +311,7 @@ pub fn skill_md() -> String {
     let _ = writeln!(out, "## Comment style (default)");
     let _ = writeln!(
         out,
-        "- Natural human reply: `Hi @login, ...` acknowledge the suggestion, say what you checked/fixed/tested, end `Thank you a lot!`."
+        "- Natural human reply: `Hi @<login>, ...` acknowledge the suggestion, say what you checked/fixed/tested, end `Thank you a lot!`."
     );
     let _ = writeln!(
         out,
@@ -427,11 +427,15 @@ mod tests {
         assert!(prompt.contains("flints issue timeline 7 --json"));
         assert!(prompt.contains("flints issue comment 7 --body-file <file>"));
         assert!(prompt.contains("## Replying naturally on GitHub (default)"));
-        assert!(prompt.contains("Hi @harbourlark"));
+        assert!(prompt.contains("Hi @<login>"));
         assert!(prompt.contains("Thank you a lot!"));
         assert!(prompt.contains("Proven commit: ["));
         assert!(prompt.contains("](https://github.com/"));
         assert!(prompt.contains("/commit/"));
+        assert!(prompt.contains("[<full-sha>](https://github.com/<owner>/<repo>/commit/<full-sha>)"));
+        assert!(!prompt.contains("harbourlark"));
+        assert!(!prompt.contains("datnguyennnx"));
+        assert!(!prompt.contains("4a6abd4"));
         assert!(prompt.contains("flints skill"));
         assert!(prompt.contains("<!-- flints:solve-report -->"));
         assert!(prompt.contains("## Why it happens"));
@@ -530,7 +534,7 @@ mod tests {
         assert!(skill.starts_with("# Flints skill"));
         assert!(skill.contains("## Workflow"));
         assert!(skill.contains("flints solve issue|pr N"));
-        assert!(skill.contains("Natural human reply: `Hi @login, ...`"));
+        assert!(skill.contains("Natural human reply: `Hi @<login>, ...`"));
         assert!(skill.contains("Thank you a lot!"));
         assert!(skill.contains("Proven commit: [<full-sha>](https://github.com/"));
         assert!(skill.contains("/commit/<full-sha>)"));
