@@ -1,9 +1,7 @@
-pub mod issues;
-pub mod pr_preview;
-pub mod preview;
-pub mod prs;
-pub mod repo;
-pub mod status;
+pub mod actions;
+pub mod issue;
+pub mod pr;
+pub mod problem;
 
 use crate::json;
 use crate::repo::Failure;

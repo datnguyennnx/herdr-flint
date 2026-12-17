@@ -10,10 +10,10 @@ mod features;
 mod gh;
 mod git;
 mod json;
+mod jsonval;
 mod repo;
 
 use std::env;
-use std::path::PathBuf;
 use std::process;
 
 fn main() {
@@ -24,8 +24,7 @@ fn main() {
             process::exit(2);
         }
     };
-    let gh = env::var_os("HERDR_FLINTS_GH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("gh"));
-    process::exit(cli::run(env::args().skip(1), &cwd, &gh));
+    let gh = env::var("HERDR_FLINTS_GH").unwrap_or_else(|_| "gh".to_string());
+    let args: Vec<String> = env::args().skip(1).collect();
+    process::exit(cli::run(&args, &cwd, &gh));
 }

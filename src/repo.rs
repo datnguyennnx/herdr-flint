@@ -4,22 +4,11 @@ use std::path::Path;
 
 pub struct Repo {
     pub root: String,
-    pub remote: String,
     pub owner: String,
     pub name: String,
 }
 
 impl Repo {
-    pub fn fields(&self) -> String {
-        format!(
-            r#""root":"{}","remote":"{}","owner":"{}","repo":"{}""#,
-            json::escape(&self.root),
-            json::escape(&self.remote),
-            json::escape(&self.owner),
-            json::escape(&self.name)
-        )
-    }
-
     pub fn slug(&self) -> String {
         format!("{}/{}", self.owner, self.name)
     }
@@ -65,12 +54,7 @@ pub fn resolve(cwd: &Path) -> Result<Repo, Failure> {
     })?;
     let (owner, name) = parse_remote(&remote)
         .map_err(|_| Failure::new("not_github", format!("`{remote}` is not a github.com remote")))?;
-    Ok(Repo {
-        root,
-        remote,
-        owner,
-        name,
-    })
+    Ok(Repo { root, owner, name })
 }
 
 pub fn parse_remote(remote: &str) -> Result<(String, String), RemoteError> {
@@ -125,7 +109,6 @@ fn split_slug(path: &str) -> Option<(String, String)> {
 pub(crate) fn sample() -> Repo {
     Repo {
         root: "/tmp/herdr-flints".to_string(),
-        remote: "git@github.com:ada/herdr.git".to_string(),
         owner: "ada".to_string(),
         name: "herdr".to_string(),
     }
