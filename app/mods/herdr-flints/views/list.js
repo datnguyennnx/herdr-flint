@@ -1,6 +1,8 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { issueMeta, issueTitle, prMeta, prTitle } from "../lib/format.js";
+import { icon } from "../lib/github-ui.js";
+import { agentMenu, solveStatus } from "../features/solve/ui.js";
 
 function tabButton(t, actions, tab, label, active) {
   let caption = div().text_size(13).text_color(active ? t.foreground : t.dim);
@@ -81,26 +83,53 @@ function cardBody(t, title, meta) {
     .child(div().text_size(11).text_color(t.dim).child(meta));
 }
 
-function cardTrailing(t, actions, item, index, idPrefix, label) {
+function solveChip(t, state, actions, index, item, kind) {
+  const active = Boolean(state.solveMenuOpen && state.solveTarget === index && !state.solveBusy);
+  const label =
+    kind === "pr"
+      ? `Triage pull request #${item.number} with agent`
+      : `Triage issue #${item.number} with agent`;
+  return h_flex()
+    .id(`list-triage-${kind}-${item.number}`)
+    .h(24)
+    .w(24)
+    .rounded(6)
+    .items_center()
+    .justify_center()
+    .cursor_pointer()
+    .bg(active ? t.selected : t.hover)
+    .hover((s) => s.bg(t.selected))
+    .accessibility_label(label)
+    .on_click((event, cx) => {
+      cx.stop_propagation();
+      actions.toggleListSolveMenu(index, cx);
+    })
+    .child(icon("triage", 13, active ? t.accent : t.dim));
+}
+
+function cardTrailing(t, state, actions, item, index, idPrefix, label, kind) {
   return h_flex()
     .flex_none()
     .items_center()
     .gap(4)
-    .child(previewChip(t, actions, item, index, idPrefix, label));
+    .child(previewChip(t, actions, item, index, idPrefix, label))
+    .child(solveChip(t, state, actions, index, item, kind));
 }
 
 function issueCard(t, state, actions, item, index) {
   return cardShell(t, state, `issue-${item.number}`, index)
     .on_click((_event, cx) => actions.open(index, cx))
     .child(cardBody(t, issueTitle(item), issueMeta(item)))
-    .child(cardTrailing(t, actions, item, index, "preview", "Preview issue"));
+    .child(cardTrailing(t, state, actions, item, index, "preview", "Preview issue", "issue"));
 }
 
 function prCard(t, state, actions, item, index) {
   return cardShell(t, state, `pr-${item.number}`, index)
     .on_click((_event, cx) => actions.open(index, cx))
     .child(cardBody(t, prTitle(item), prMeta(item)))
-    .child(cardTrailing(t, actions, item, index, "pr-preview", "Preview pull request"));
+    .child(
+      cardTrailing(t, state, actions, item, index, "pr-preview", "Preview pull request", "pr"),
+    );
 }
 
 function rows(t, state, actions, items, isPr) {
@@ -110,9 +139,19 @@ function rows(t, state, actions, items, isPr) {
     .overflow_y_scrollbar()
     .gap(2)
     .children(
-      items.map((item, index) =>
-        isPr ? prCard(t, state, actions, item, index) : issueCard(t, state, actions, item, index),
-      ),
+      items.map((item, index) => {
+        const card = isPr
+          ? prCard(t, state, actions, item, index)
+          : issueCard(t, state, actions, item, index);
+        const menu =
+          state.solveMenuOpen && state.solveTarget === index && !state.solveBusy
+            ? agentMenu(t, state, (key, cx) => actions.solveListItem(index, key, cx), {
+                gh: false,
+                id: "flints-list-solve-menu-" + index,
+              })
+            : null;
+        return v_flex().gap(4).children(menu ? [card, menu] : [card]);
+      }),
     );
 }
 
@@ -131,6 +170,8 @@ export function renderList({ theme: t, state, actions }) {
   const error = isPr ? state.prError : state.error;
   const loading = isPr ? state.prLoading : state.loading;
   const nodes = [header(t, state, actions, tab), div().h(1).bg(t.hover)];
+  const status = solveStatus(t, state, { gh: false });
+  if (status) nodes.push(status);
   const hasItems = items.length > 0;
   if (hasItems) nodes.push(rows(t, state, actions, items, isPr));
   if (error) {

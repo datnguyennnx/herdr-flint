@@ -1,7 +1,11 @@
 import { div } from "gpui-kit";
-import { v_flex, h_flex, EditorState } from "gpui-base";
+import { v_flex, h_flex, TextView, EditorState } from "gpui-base";
+import { icon } from "../lib/github-ui.js";
 import { relativeTime } from "../lib/format.js";
 import { splitMarkdown, proseElement, codeElement, languageFor } from "../lib/markdown.js";
+import { solveButton, solveMenu, solveStatus } from "../features/solve/ui.js";
+import { relatedSection } from "./related.js";
+import { solverReportCard } from "./solver_report.js";
 
 function syntaxFor(t) {
   return {
@@ -71,32 +75,61 @@ function statusPill(t, open) {
 function labelPill(t, label) {
   const color = labelColor(label);
   return h_flex()
-    .h(22)
+    .h(20)
     .px(8)
-    .rounded(11)
+    .rounded(10)
     .bg(color)
     .items_center()
-    .child(div().text_size(11).text_color(inkOn(color)).child(label.name));
+    .child(div().text_size(10.5).text_color(inkOn(color)).child(label.name));
 }
 
-function header(t, issue) {
+function header(t, issue, state, actions) {
   const labelPills = (issue.labels || []).slice(0, 4).map((label) => labelPill(t, label));
-  const rows = [
-    h_flex()
-      .items_center()
-      .gap(8)
-      .child(statusPill(t, isOpen(issue)))
-      .child(div().text_size(13).text_color(t.dim).child(`#${issue.number}`)),
-    div()
-      .id("issue-title")
-      .text_size(22)
-      .font_semibold()
-      .text_color(t.foreground)
-      .min_w(0)
-      .child(issue.title ?? ""),
+  const titleRow = h_flex()
+    .items_start()
+    .gap(8)
+    .w_full()
+    .children([
+      h_flex()
+        .items_center()
+        .gap(8)
+        .flex_none()
+        .children([
+          statusPill(t, isOpen(issue)),
+          div().text_size(13).text_color(t.dim).child(`#${issue.number}`),
+        ]),
+      div()
+        .id("issue-title")
+        .text_size(22)
+        .font_semibold()
+        .line_height(1.25)
+        .text_color(t.foreground)
+        .min_w(0)
+        .flex_1()
+        .child(issue.title ?? ""),
+    ]);
+  const labelSlots = labelPills.length > 0 ? labelPills : [div().flex_1()];
+  const actionChildren = [
+    h_flex().items_center().gap(6).flex_wrap().flex_1().min_w(0).children(labelSlots),
   ];
-  if (labelPills.length > 0) rows.push(h_flex().items_center().gap(8).children(labelPills));
-  return v_flex().p(20).pb(12).gap(8).children(rows);
+  const button = solveButton(t, state, actions, {
+    label: "Solve with agent",
+    gh: false,
+    icon: "comment-discussion",
+  });
+  if (button) actionChildren.push(button);
+  const actionRow = h_flex()
+    .items_center()
+    .justify_between()
+    .gap(8)
+    .w_full()
+    .children(actionChildren);
+  const rows = [titleRow, actionRow];
+  const menu = solveMenu(t, state, actions, { gh: false });
+  if (menu) rows.push(menu);
+  const status = solveStatus(t, state, { gh: false });
+  if (status) rows.push(status);
+  return v_flex().px(16).pt(12).pb(10).gap(8).children(rows);
 }
 
 function cardHeader(t, issue, actions) {
@@ -145,6 +178,91 @@ function markdownNodes(t, state, actions) {
   return [v_flex().gap(10).children(nodes)];
 }
 
+function commentHeader(t, comment, index, actions) {
+  const login = comment.author?.login || "";
+  const when = relativeTime(comment.createdAt);
+  const children = [];
+  if (login) {
+    children.push(
+      div()
+        .id("flints-issue-comment-author-" + (comment.id ?? index))
+        .text_size(12)
+        .font_semibold()
+        .text_color(t.foreground)
+        .cursor_pointer()
+        .hover((s) => s.text_color(t.accent))
+        .accessibility_label("Open " + login + " on GitHub")
+        .on_click((_e, cx) => {
+          if (actions && typeof actions.openAuthor === "function") actions.openAuthor(login, cx);
+        })
+        .child(login),
+    );
+  }
+  children.push(
+    div().text_size(11.5).text_color(t.dim).child(when ? "commented " + when : "commented"),
+    div().flex_1(),
+  );
+  if (comment.url && actions && typeof actions.openUrl === "function") {
+    children.push(
+      div()
+        .id("flints-issue-comment-link-" + (comment.id ?? index))
+        .text_size(11)
+        .text_color(t.accent)
+        .cursor_pointer()
+        .hover((s) => s.text_color(t.foreground))
+        .accessibility_label("Open comment on GitHub")
+        .on_click((_e, cx) => actions.openUrl(comment.url, cx))
+        .child("View on GitHub"),
+    );
+  }
+  return h_flex().h(38).px(12).gap(8).items_center().bg(t.background).children(children);
+}
+
+function commentCard(t, comment, index, actions) {
+  const key = comment.id ?? index;
+  return v_flex()
+    .id("flints-issue-comment-" + key)
+    .border_1()
+    .border_color(t.hover)
+    .rounded(8)
+    .bg(t.popover)
+    .overflow_hidden()
+    .child(commentHeader(t, comment, index, actions))
+    .child(div().h(1).bg(t.hover))
+    .child(
+      div()
+        .p(14)
+        .child(
+          TextView.markdown("flints-issue-comment-md-" + key, comment.body || "").selectable(true),
+        ),
+    );
+}
+
+function commentsSection(t, state, actions) {
+  if (!Array.isArray(state.comments) || state.comments.length === 0) return null;
+  return v_flex()
+    .id("flints-issue-comments")
+    .gap(8)
+    .child(
+      h_flex()
+        .items_center()
+        .gap(8)
+        .child(icon("comment-discussion", 14, t.dim))
+        .child(
+          div()
+            .text_size(12)
+            .font_semibold()
+            .text_color(t.foreground)
+            .child(`Comments (${state.comments.length})`),
+        ),
+    )
+    .child(
+      v_flex()
+        .gap(8)
+        .children(state.comments.map((comment, index) => commentCard(t, comment, index, actions))),
+    );
+}
+
 function body(t, state, actions) {
   const card = v_flex()
     .border_1()
@@ -154,13 +272,22 @@ function body(t, state, actions) {
     .child(cardHeader(t, state.issue, actions))
     .child(div().h(1).bg(t.hover))
     .child(v_flex().p(16).gap(10).children(markdownNodes(t, state, actions)));
+  const children = [];
+  const report = solverReportCard(t, state.report, actions, { gh: false });
+  if (report) children.push(report);
+  children.push(card);
+  const comments = commentsSection(t, state, actions);
+  if (comments) children.push(comments);
+  const related = relatedSection(t, state.references, actions, { gh: false });
+  if (related) children.push(related);
   return v_flex()
     .flex_1()
     .min_h(0)
     .overflow_y_scrollbar()
-    .px(20)
-    .pb(20)
-    .child(card);
+    .px(16)
+    .pb(16)
+    .gap(12)
+    .children(children);
 }
 
 function retry(t, actions) {
@@ -173,7 +300,7 @@ function retry(t, actions) {
 export function renderDetail({ theme: t, state, actions }) {
   const root = v_flex().id("flints-detail").size_full().bg(t.background);
   if (state.issue) {
-    return [root.children([header(t, state.issue), body(t, state, actions)])];
+    return [root.children([header(t, state.issue, state, actions), body(t, state, actions)])];
   }
   const content = [];
   if (state.error) {

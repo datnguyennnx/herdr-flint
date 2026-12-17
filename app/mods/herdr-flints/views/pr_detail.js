@@ -6,6 +6,9 @@ import { GH } from "../lib/github.js";
 import { icon, avatar } from "../lib/github-ui.js";
 import { renderCommitsTab } from "./pr_commits.js";
 import { renderFilesTab } from "./pr_files.js";
+import { solveButton, solveMenu, solveStatus } from "../features/solve/ui.js";
+import { relatedSection } from "./related.js";
+import { solverReportCard } from "./solver_report.js";
 
 function syntaxFor(t) {
   return {
@@ -179,9 +182,10 @@ function titleRow(pr) {
   return h_flex()
     .items_start()
     .gap(8)
-    .child(statusPill(pr))
-    .child(div().text_size(13).text_color(GH.fgMuted).child(`#${pr.number}`))
-    .child(
+    .w_full()
+    .children([
+      statusPill(pr),
+      div().text_size(13).text_color(GH.fgMuted).child(`#${pr.number}`),
       div()
         .id("pr-title")
         .text_size(19)
@@ -191,7 +195,7 @@ function titleRow(pr) {
         .min_w(0)
         .flex_1()
         .child(pr.title || ""),
-    );
+    ]);
 }
 
 function sublineRow(pr, actions) {
@@ -214,10 +218,19 @@ function sublineRow(pr, actions) {
   return h_flex().items_center().gap(5).children(children);
 }
 
-function labelsRow(pr) {
+function actionRow(t, pr, state, actions) {
   const labels = Array.isArray(pr.labels) ? pr.labels.slice(0, 4) : [];
-  if (labels.length === 0) return null;
-  return h_flex().items_center().gap(5).children(labels.map((label) => labelPill(label)));
+  const labelSlots = labels.length > 0 ? labels.map((label) => labelPill(label)) : [div().flex_1()];
+  const children = [
+    h_flex().items_center().gap(5).flex_wrap().flex_1().min_w(0).children(labelSlots),
+  ];
+  const button = solveButton(t, state, actions, {
+    label: "Solve with agent",
+    gh: true,
+    icon: "git-pull-request",
+  });
+  if (button) children.push(button);
+  return h_flex().items_center().justify_between().gap(8).w_full().children(children);
 }
 
 function tabSpecs(pr, state) {
@@ -277,10 +290,12 @@ function tabsRow(pr, state, actions) {
   return h_flex().items_center().gap(2).children(children);
 }
 
-function headerNode(pr, state, actions) {
-  const rows = [titleRow(pr), sublineRow(pr, actions)];
-  const labels = labelsRow(pr);
-  if (labels) rows.push(labels);
+function headerNode(t, pr, state, actions) {
+  const rows = [titleRow(pr), sublineRow(pr, actions), actionRow(t, pr, state, actions)];
+  const menu = solveMenu(t, state, actions, { gh: true });
+  if (menu) rows.push(menu);
+  const status = solveStatus(t, state, { gh: true });
+  if (status) rows.push(status);
   rows.push(tabsRow(pr, state, actions));
   return v_flex().flex_none().px(16).pt(12).gap(8).bg(GH.canvasDefault).children(rows);
 }
@@ -521,7 +536,12 @@ function timelineEvent(t, pr, state, actions, entry, index) {
 function conversationTab(t, pr, state, actions) {
   const prepared = state.prepared || {};
   const timeline = Array.isArray(prepared.timeline) ? prepared.timeline : [];
-  const children = [descriptionCard(t, pr, state, actions)];
+  const children = [];
+  const report = solverReportCard(t, state.report, actions, { gh: true });
+  if (report) children.push(report);
+  children.push(descriptionCard(t, pr, state, actions));
+  const related = relatedSection(t, state.references, actions, { gh: true });
+  if (related) children.push(related);
   timeline.forEach((entry, index) => {
     children.push(timelineEvent(t, pr, state, actions, entry, index));
   });
@@ -584,6 +604,6 @@ export function renderPrDetail({ theme: t, state, actions }) {
   else if (tab === "files") content = renderFilesTab({ theme: t, state, actions });
   else content = conversationTab(t, pr, state, actions);
   return [
-    root.children([headerNode(pr, state, actions), div().h(1).bg(GH.borderDefault), content]),
+    root.children([headerNode(t, pr, state, actions), div().h(1).bg(GH.borderDefault), content]),
   ];
 }
