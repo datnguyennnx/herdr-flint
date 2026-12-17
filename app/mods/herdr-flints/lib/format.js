@@ -36,22 +36,8 @@ export function issueMeta(item) {
     .join(" · ");
 }
 
-export function detailMeta(issue) {
-  return [authorName(issue.author?.login), issue.state, shortDate(issue.updatedAt)]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-export function issueHeading(issue) {
-  return issue ? `#${issue.number} ${issue.title}` : "Issue";
-}
-
 export function issueTitle(item) {
   return `#${item.number} ${item.title}`;
-}
-
-export function issueBody(issue) {
-  return issue.body || "(no description)";
 }
 
 export function prTitle(pr) {
