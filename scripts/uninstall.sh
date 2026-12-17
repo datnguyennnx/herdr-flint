@@ -18,8 +18,17 @@ if [ "$app_home" = "/" ]; then
   exit 1
 fi
 
+removed_items=""
+record_removed() {
+  if [ -z "$removed_items" ]; then
+    removed_items="$1"
+  else
+    removed_items="$removed_items, $1"
+  fi
+}
+
 remove_path() {
-  local target="$1"
+  local target="$1" label="$2"
   case "$target" in
     "$app_home"/*) ;;
     *)
@@ -29,27 +38,42 @@ remove_path() {
   esac
   if [ -e "$target" ] || [ -L "$target" ]; then
     rm -rf -- "$target"
-    echo "removed $target"
-  else
-    echo "nothing to remove: $target"
+    record_removed "$label"
   fi
 }
 
+restored_layout=0
 if command -v herdr-app >/dev/null 2>&1; then
   if herdr-app status 2>/dev/null | grep -q '"layout"[[:space:]]*:[[:space:]]*"flints"'; then
     if herdr-app do layout.switch '{"name":"main"}' >/dev/null 2>&1; then
-      echo "==> switched Herdr back to the main layout"
+      echo "==> restored main layout"
+      restored_layout=1
     fi
   fi
 fi
 
-remove_path "$app_home/mods/herdr-flints"
-remove_path "$app_home/mods/flints-tabs"
-remove_path "$app_home/layouts/flints.json"
+bin_dir="${FLINTS_BIN_DIR:-$HOME/.local/bin}"
+flints_link="$bin_dir/flints"
+flints_expected="$app_home/mods/herdr-flints/bin/herdr-flints"
+
+remove_path "$app_home/mods/herdr-flints" "Flints mod"
+remove_path "$app_home/mods/flints-tabs" "bar"
+remove_path "$app_home/layouts/flints.json" "layout"
+
+if [ -L "$flints_link" ]; then
+  if [ "$(readlink "$flints_link" 2>/dev/null)" = "$flints_expected" ]; then
+    rm -f -- "$flints_link"
+    record_removed "flints CLI link"
+  else
+    echo "kept $flints_link (points elsewhere)"
+  fi
+elif [ -e "$flints_link" ]; then
+  echo "kept $flints_link (not a symlink)"
+fi
 
 keys_file="$app_home/keys.json"
 if [ -f "$keys_file" ]; then
-  node -e '
+  key_result="$(node -e '
     const fs = require("node:fs");
     const file = process.argv[1];
     let doc;
@@ -61,7 +85,6 @@ if [ -f "$keys_file" ]; then
     }
     const global = doc && typeof doc === "object" ? doc.global : null;
     if (!global || typeof global !== "object" || !Object.hasOwn(global, "cmd-shift-f")) {
-      console.log("nothing to remove: cmd-shift-f binding");
       process.exit(0);
     }
     if (global["cmd-shift-f"] !== "mod.open:herdr-flints") {
@@ -70,8 +93,20 @@ if [ -f "$keys_file" ]; then
     }
     delete global["cmd-shift-f"];
     fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n", "utf8");
-    console.log(`removed cmd-shift-f binding from ${file}`);
-  ' "$keys_file"
-else
-  echo "nothing to remove: $keys_file"
+    console.log("removed");
+  ' "$keys_file")"
+  case "$key_result" in
+    removed) record_removed "cmd-shift-f binding" ;;
+    "") ;;
+    *) printf '%s\n' "$key_result" ;;
+  esac
+fi
+
+if [ -n "$removed_items" ]; then
+  echo "==> removed $removed_items"
+elif [ "$restored_layout" -eq 0 ]; then
+  echo "nothing to remove"
+fi
+if [ -n "$removed_items" ] || [ "$restored_layout" -eq 1 ]; then
+  echo "Done."
 fi

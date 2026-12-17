@@ -7,16 +7,30 @@ root="$(cd -- "$here/.." && pwd -P)"
 app_home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 mod_dir="$app_home/mods/herdr-flints"
 
-echo "==> building the helper (release)"
-cargo build --release --manifest-path "$root/Cargo.toml"
+echo "==> installing Flints"
+cargo_out="$(mktemp)"
+trap 'rm -f -- "$cargo_out"' EXIT
+if ! cargo build --release --manifest-path "$root/Cargo.toml" >"$cargo_out" 2>&1; then
+  cat "$cargo_out" >&2
+  exit 1
+fi
 
-echo "==> installing the mod into $mod_dir"
 mkdir -p "$mod_dir/bin"
 cp "$root/target/release/herdr-flints" "$mod_dir/bin/herdr-flints"
 chmod +x "$mod_dir/bin/herdr-flints"
 cp -R "$root/app/mods/herdr-flints/." "$mod_dir/"
+echo "==> built + copied mod"
 
-echo "==> binding keys from app/keys.json in $app_home/keys.json"
+bin_dir="${FLINTS_BIN_DIR:-$HOME/.local/bin}"
+flints_link="$bin_dir/flints"
+flints_target="$mod_dir/bin/herdr-flints"
+mkdir -p "$bin_dir"
+if [ -e "$flints_link" ] && [ ! -L "$flints_link" ]; then
+  mv "$flints_link" "$flints_link.bak-install-$(date +%s)"
+fi
+ln -sfn "$flints_target" "$flints_link"
+echo "==> linked flints -> $flints_link"
+
 keys_path="$app_home/keys.json"
 if [ -f "$keys_path" ]; then
   cp "$keys_path" "$keys_path.bak-install-$(date +%s)"
@@ -48,10 +62,8 @@ node -e '
     if (current === undefined) {
       j.global[key] = value;
       changed = true;
-      console.log(`${key} -> ${value}`);
-    } else if (current === value) {
-      console.log(`${key} -> ${value} (already set)`);
-    } else {
+      console.log(`==> keys: ${key} -> ${value}`);
+    } else if (current !== value) {
       console.error(`install: kept ${key} -> ${current}; not overwriting (wanted ${value})`);
     }
   }
@@ -59,23 +71,20 @@ node -e '
 ' "$keys_path" "$root/app/keys.json"
 
 if command -v herdr-app >/dev/null 2>&1; then
-  echo "==> validating with herdr-app check"
-  herdr-app check "$mod_dir"
+  check_out="$(herdr-app check "$mod_dir" 2>&1)" || {
+    printf '%s\n' "$check_out" >&2
+    exit 1
+  }
+  echo "==> check passed"
 else
   echo "==> herdr-app not on PATH: skipped herdr-app check"
 fi
 
 if [ -f "$app_home/mods/sheet-tabs/main.js" ] && [ -f "$app_home/layouts/main.json" ]; then
-  echo "==> setting up the Flints bar and layout"
   HERDR_APP_HOME="$app_home" bash "$here/setup-bar.sh"
+  echo "==> bar + layout ready"
 else
   echo "==> skipped Flints bar/layout setup: $app_home has no mods/sheet-tabs/main.js or layouts/main.json"
 fi
 
-cat <<NEXT
-
-Next steps:
-  1. Reload mods in Herdr, then press cmd-shift-f to open the panel, or use
-     the Flints button in the toolbar.
-  2. For a layout slot or a floating drawer, see README.md "Opening the panel".
-NEXT
+echo "Done. Reload mods in Herdr; cmd-shift-f or the Flints button opens it."

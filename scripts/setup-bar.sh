@@ -19,9 +19,16 @@ if [ ! -f "$main_layout" ]; then
   exit 1
 fi
 
+run_patch() {
+  local script="$1" target="$2" out
+  if ! out="$(node "$script" "$target" 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+}
+
 mod_dir="$app_home/mods/flints-tabs"
 if [ ! -d "$mod_dir" ]; then
-  echo "==> cloning sheet-tabs -> mods/flints-tabs"
   mkdir -p "$mod_dir"
   cp -R "$app_home/mods/sheet-tabs/." "$mod_dir/"
 fi
@@ -31,32 +38,22 @@ bar_file="$mod_dir/main.js"
 if [ ! -f "$bar_file.bak" ]; then
   cp "$bar_file" "$bar_file.bak"
 fi
-node "$here/patch-bar.mjs" "$bar_file"
+run_patch "$here/patch-bar.mjs" "$bar_file"
 
 layout_file="$app_home/layouts/flints.json"
 if [ ! -f "$layout_file" ]; then
-  echo "==> cloning main.json -> layouts/flints.json"
   cp "$main_layout" "$layout_file"
 fi
-node "$here/patch-layout.mjs" "$layout_file"
+run_patch "$here/patch-layout.mjs" "$layout_file"
 
 if command -v herdr-app >/dev/null 2>&1; then
-  echo "==> validating flints-tabs with herdr-app check"
-  herdr-app check "$mod_dir"
-  if herdr-app do layout.switch '{"name":"flints"}' >/dev/null 2>&1; then
-    echo "==> switched Herdr to the Flints layout"
-  else
-    echo "==> Herdr is not running: switch to the Flints layout once it is"
+  check_out="$(herdr-app check "$mod_dir" 2>&1)" || {
+    printf '%s\n' "$check_out" >&2
+    exit 1
+  }
+  if ! herdr-app do layout.switch '{"name":"flints"}' >/dev/null 2>&1; then
+    echo "setup-bar: switch to the Flints layout when Herdr is running" >&2
   fi
 else
-  echo "==> herdr-app not on PATH: skipped herdr-app check and layout switch"
+  echo "setup-bar: herdr-app not on PATH; skipped check and layout switch" >&2
 fi
-
-cat <<NEXT
-
-Done. If the Flints layout is not showing yet, switch to it:
-  herdr-app do layout.switch '{"name":"flints"}'
-
-The Flints button beside Files/Changes opens the issues dropdown; cmd-shift-f opens the dialog.
-If the button or layout is not visible yet, switch layouts or restart Herdr.
-NEXT

@@ -17,7 +17,7 @@ try {
 }
 
 const marker = '.when(panelIcons && enabled.includes("changes")';
-const expression = '.child(h_flex().id("panel-flints").h(28).px(9).gap(6).flex_none().items_center().rounded(7).text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "herdr-flints", kind: "popup", width: 420, height: 0.7, at: "pointer", props: { mode: "dropdown" } }); }).child(svg("mods/flints-tabs/flints.svg").size(14)).child("Flints"))';
+const expression = '.child(h_flex().id("panel-flints").h(28).px(9).gap(6).flex_none().items_center().rounded(7).text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "herdr-flints", kind: "popup", width: 480, height: 0.7, at: "pointer", props: { mode: "dropdown" } }); }).child(svg("mods/flints-tabs/flints.svg").size(14)).child("Flints"))';
 
 const eol = raw.includes("\r\n") ? "\r\n" : "\n";
 const lines = raw.split(/\r?\n/);
