@@ -2,7 +2,7 @@
   "name": "herdr-flints",
   "place": "none",
   "title": "Flints",
-  "description": "Lists open GitHub issues and previews them, with a split-panel shortcut.",
+  "description": "Preview GitHub issues/PRs with related refs, spot solver reports, and launch CLI agents to solve them.",
   "overlay": {
     "kind": "dialog",
     "width": 560,
