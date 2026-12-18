@@ -22,7 +22,7 @@ import {
 import { renderList } from "./views/list.js";
 import { renderDetail, prepareDetail } from "./views/detail.js";
 import { renderPrDetail, preparePrDetail } from "./views/pr_detail.js";
-import { tokens, SPACE, TYPE } from "./lib/theme.js";
+import { tokens, RADIUS, SPACE, TYPE } from "./lib/theme.js";
 import { stateMessage } from "./lib/ui.js";
 
 const NO_PANE = "Open this panel next to a terminal pane.";
@@ -969,10 +969,9 @@ export default class FlintsPanel extends View {
       .id(id)
       .track_focus(this.handle)
       .size_full()
+      .rounded(RADIUS.md)
+      .overflow_hidden()
       .bg(c.bg)
-      .border_1()
-      .border_color(c.bg)
-      .focus((s) => s.border_color(c.accent))
       .text_size(TYPE.body)
       .on_key_down((event, cx) => this.onKey(event, cx));
   }

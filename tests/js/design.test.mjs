@@ -43,6 +43,7 @@ function makeElement() {
   });
   return proxy;
 }
+export class View {}
 export function div() { return makeElement(); }
 export function svg() { return makeElement(); }
 export function image() { return makeElement(); }
@@ -106,6 +107,17 @@ export const exec = async () => ({ code: 0, stdout: "", stderr: "" });
 export const home = () => "/home/tester";
 export const appHome = () => "/app";
 export const knownAgents = async () => [];
+export const theme = () => ({});
+export const run = () => {};
+export const closeOverlay = () => {};
+export const focused = () => null;
+export const window = () => null;
+export const checking = () => false;
+export const settings = () => ({});
+export const nextCommand = null;
+export const props = () => ({});
+export const panes = () => [];
+export const spaces = () => [];
 `;
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -127,6 +139,7 @@ const prCommitsView = await import("../../app/mods/herdr-flints/views/pr_commits
 const relatedView = await import("../../app/mods/herdr-flints/views/related.js");
 const solverReportView = await import("../../app/mods/herdr-flints/views/solver_report.js");
 const solveUi = await import("../../app/mods/herdr-flints/features/solve/ui.js");
+const mainPanel = await import("../../app/mods/herdr-flints/main.js");
 
 const SAMPLE_THEME = {
   canvas: "#0d1117",
@@ -443,4 +456,17 @@ test("views and solve controls render with shared tokens and helpers", () => {
   assert.ok(!hasCall(menu, "w_full"));
   const status = solveUi.solveStatus(SAMPLE_THEME, { solveResult: { ok: false, status: "missing-binary", message: "missing" } }, { actions: ACTIONS });
   assert.ok(hasCall(status, "rounded", 8));
+});
+
+test("main shell rounds and clips itself without a focus border", () => {
+  const handle = { id: "flints-focus" };
+  const shell = mainPanel.default.prototype.shell.call({ handle, onKey() {} }, "flints");
+  assert.ok(hasCall(shell, "id", "flints"));
+  assert.ok(hasCall(shell, "track_focus", handle));
+  assert.ok(hasCall(shell, "rounded", 8));
+  assert.ok(hasCall(shell, "overflow_hidden"));
+  assert.ok(hasCall(shell, "bg"));
+  assert.ok(!hasCall(shell, "border_1"));
+  assert.ok(!hasCall(shell, "border_color"));
+  assert.ok(!hasCall(shell, "focus"));
 });
