@@ -102,28 +102,22 @@ if [ -e "$mod_dir" ] && [ ! -d "$mod_dir" ]; then
 fi
 mkdir -p "$mod_dir/bin"
 
-unique_backup() {
-  local target="$1" base suffix=0 candidate
-  base="${target}.bak-install-$(date +%s)"
-  candidate="$base"
-  while [ -e "$candidate" ] || [ -L "$candidate" ]; do
-    suffix=$((suffix + 1))
-    candidate="${base}-${suffix}"
-  done
-  printf '%s\n' "$candidate"
+atomic_copy() {
+  local src="$1" dest="$2" dir tmp
+  if [ -d "$dest" ] && [ ! -L "$dest" ]; then fail "cannot replace directory $dest with file"; fi
+  dir="$(dirname -- "$dest")"
+  mkdir -p "$dir"
+  tmp="$(mktemp "$dir/.flints-tmp.XXXXXX")"
+  cp -p -- "$src" "$tmp" || { rm -f -- "$tmp"; return 1; }
+  mv -f -- "$tmp" "$dest"
 }
 
 sync_file() {
   local src="$1" dest="$2"
-  if [ -d "$dest" ] && [ ! -L "$dest" ]; then
-    fail "cannot replace directory $dest with file"
-  fi
   if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s -- "$src" "$dest"; then
     return 0
   fi
-  mkdir -p "$(dirname -- "$dest")"
-  rm -f -- "$dest"
-  cp -- "$src" "$dest"
+  atomic_copy "$src" "$dest"
   echo "==> modified $dest"
 }
 
@@ -142,12 +136,7 @@ bin_dest="$mod_dir/bin/herdr-flints"
 if [ -f "$bin_dest" ] && [ ! -L "$bin_dest" ] && [ -x "$bin_dest" ] && cmp -s -- "$built_bin" "$bin_dest"; then
   :
 else
-  if [ -d "$bin_dest" ] && [ ! -L "$bin_dest" ]; then
-    fail "cannot replace directory $bin_dest with file"
-  fi
-  rm -f -- "$bin_dest"
-  cp -- "$built_bin" "$bin_dest"
-  chmod +x "$bin_dest"
+  atomic_copy "$built_bin" "$bin_dest"
   echo "==> modified $bin_dest"
 fi
 printf '%s\n' "bin/herdr-flints" >> "$new_manifest"
@@ -188,7 +177,7 @@ find "$mod_dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 if [ -f "$old_manifest" ] && cmp -s -- "$new_manifest" "$old_manifest"; then
   :
 else
-  cp -- "$new_manifest" "$old_manifest"
+  atomic_copy "$new_manifest" "$old_manifest"
   echo "==> modified $old_manifest"
 fi
 echo "==> built + copied mod"
@@ -202,12 +191,13 @@ fi
 if [ -L "$flints_link" ] && [ "$link_current" = "$flints_target" ]; then
   :
 else
-  if [ -e "$flints_link" ] || [ -L "$flints_link" ]; then
-    backup="$(unique_backup "$flints_link")"
-    mv -- "$flints_link" "$backup"
-    echo "==> backup $backup"
+  if [ -d "$flints_link" ] && [ ! -L "$flints_link" ]; then
+    fail "cannot replace directory $flints_link with symlink"
   fi
-  ln -sfn "$flints_target" "$flints_link"
+  link_tmp="$bin_dir/.flints-link-$$"
+  rm -f -- "$link_tmp"
+  ln -s "$flints_target" "$link_tmp"
+  mv -f -- "$link_tmp" "$flints_link"
   echo "==> modified $flints_link"
 fi
 echo "==> linked flints -> $flints_link"
@@ -245,14 +235,6 @@ for (const [key, value] of Object.entries(wanted)) {
   }
 }
 if (!changed && existed) process.exit(0);
-if (existed) {
-  const stamp = Date.now();
-  let backup = `${target}.bak-install-${stamp}`;
-  let n = 0;
-  while (fs.existsSync(backup)) backup = `${target}.bak-install-${stamp}-${++n}`;
-  fs.copyFileSync(target, backup);
-  console.log(`==> backup ${backup}`);
-}
 const tmp = `${target}.flints-tmp-${process.pid}`;
 const mode = existed ? fs.statSync(target).mode & 0o777 : 0o644;
 try {
@@ -287,5 +269,30 @@ if [ -f "$app_home/mods/sheet-tabs/main.js" ] && [ -f "$app_home/layouts/main.js
 else
   echo "==> skipped Flints bar/layout setup: $app_home has no mods/sheet-tabs/main.js or layouts/main.json"
 fi
+
+remove_legacy_backup() {
+  local path="$1"
+  case "$path" in "$app_home"/*|"$bin_dir"/*) ;; *) echo "install: refusing legacy backup outside app home/bin dir: $path" >&2; return 0 ;; esac
+  [ -L "$path" ] || [ -f "$path" ] || return 0
+  rm -f -- "$path" && echo "==> removed legacy backup $path"
+}
+
+cleanup_legacy_backups() {
+  local path rel
+  for path in "$app_home/keys.json.bak" "$app_home"/keys.json.bak-install-* "$app_home"/keys.json.bak-uninstall-* "$bin_dir"/flints.bak*; do remove_legacy_backup "$path"; done
+  if [ -d "$app_home/layouts" ] && [ ! -L "$app_home/layouts" ]; then
+    for path in "$app_home"/layouts/flints.json.bak*; do remove_legacy_backup "$path"; done
+  fi
+  if [ -d "$app_home/mods/flints-tabs" ] && [ ! -L "$app_home/mods" ] && [ ! -L "$app_home/mods/flints-tabs" ]; then
+    while IFS= read -r -d '' path; do remove_legacy_backup "$path"; done < <(find "$app_home/mods/flints-tabs" -mindepth 1 \( -type f -o -type l \) \( -name '*.bak' -o -name '*.bak-*' \) -print0)
+  fi
+  if [ -d "$mod_dir" ] && [ ! -L "$app_home/mods" ] && [ ! -L "$mod_dir" ] && [ -f "$new_manifest" ]; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      for path in "$mod_dir/$rel".bak*; do remove_legacy_backup "$path"; done
+    done < "$new_manifest"
+  fi
+}
+cleanup_legacy_backups
 
 echo "Done. Reload mods in Herdr; cmd-shift-f or the Flints button opens it."

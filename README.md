@@ -40,14 +40,14 @@ Environment overrides:
 
 1. Builds `cargo build --release` and requires `cargo` and `node`.
 2. Copies `app/mods/herdr-flints` plus the built binary to `$HERDR_APP_HOME/mods/herdr-flints` and records a `.flints-manifest`.
-3. Backs up any existing `$FLINTS_BIN_DIR/flints` (file or symlink) and links it to the installed binary.
-4. Adds `cmd-shift-f -> mod.open:herdr-flints` to `$HERDR_APP_HOME/keys.json` only when the key is absent; conflicting existing keys are kept. Backups are written before modification.
+3. Atomically replaces `$FLINTS_BIN_DIR/flints` (file or symlink) with a symlink to the installed binary; no backup is kept.
+4. Adds `cmd-shift-f -> mod.open:herdr-flints` to `$HERDR_APP_HOME/keys.json` only when the key is absent; conflicting existing keys are kept. `keys.json` is written atomically without backups.
 5. Runs `herdr-app check` on the installed mod when `herdr-app` is on `PATH`.
 6. When `$HERDR_APP_HOME/mods/sheet-tabs/main.js` and `$HERDR_APP_HOME/layouts/main.json` exist, runs `scripts/setup-bar.sh`: it clones `sheet-tabs` to `mods/flints-tabs` with an injected **Flints** button and clones the main layout to `layouts/flints.json` pointing at `flints-tabs`. Originals are never modified.
 
-**Upgrade** is the same command: rerunning `make install` is idempotent, prunes obsolete managed files listed in the previous manifest while keeping unrelated files, refreshes the bar/layout clones with backups, and rebrands the `flints` link when needed.
+**Upgrade** is the same command: rerunning `make install` is idempotent, prunes obsolete managed files listed in the previous manifest while keeping unrelated files, atomically refreshes the bar/layout clones without creating backups, removes owned legacy Flints backups, and rebrands the `flints` link when needed. No backups are created.
 
-**Uninstall** (`scripts/uninstall.sh`) switches back to the `main` layout if `flints` is the active layout, removes the managed mod files, `mods/flints-tabs`, `layouts/flints.json`, the `flints` symlink only if it points at the installed binary, and `cmd-shift-f` only if it points to `mod.open:herdr-flints`. Unrelated files and backups are kept and reported.
+**Uninstall** (`scripts/uninstall.sh`) switches back to the `main` layout if `flints` is the active layout, removes the managed mod files, `mods/flints-tabs`, `layouts/flints.json`, the `flints` symlink only if it points at the installed binary, and `cmd-shift-f` only if it points to `mod.open:herdr-flints`. It also removes owned legacy Flints backup files (see [release and installation](docs/development/release.md#uninstall)) and keeps unrelated files.
 
 Reload mods in Herdr after install. `cmd-shift-f` or the **Flints** toolbar button opens the panel.
 

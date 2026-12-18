@@ -75,14 +75,14 @@ Tests stub `herdr` (`appHome`, `exec`, `home`, `knownAgents`), `gpui-kit`, and `
 
 `bash scripts/tests/install-test.sh` builds an isolated fixture under a temp dir and mocks `cargo` (creates a fake release binary) and `herdr-app` (`status`, `do`, `check`):
 
-1. First install creates mod, binary, manifest, `flints` symlink, key binding, backups, cloned bar with Flints button, `flints.svg`, `mods/flints-tabs/mod.json`, `layouts/flints.json`, leaves `main.json` and unrelated mods untouched.
-2. Rerun is idempotent (no file modifications/backups; no duplicate `panel-flints`).
+1. First install creates mod, binary, manifest, `flints` symlink, key binding, cloned bar with Flints button, `flints.svg`, `mods/flints-tabs/mod.json`, `layouts/flints.json`, removes seeded legacy Flints backups (no `.bak` files remain), leaves `main.json` and unrelated mods untouched.
+2. Rerun is idempotent (no file modifications or new backups; no duplicate `panel-flints`).
 3. Upgrade prunes obsolete manifest-tracked files and keeps unrelated files/user tools.
 4. Manifest-less legacy upgrade prunes stale files in owned directories (`core`, `features`, `icons`, `lib`, `views`).
-5. `setup-bar.sh` upgrade refreshes clones from updated upstream and backs up user tweaks/old files.
+5. `setup-bar.sh` upgrade refreshes clones from updated upstream without backups and removes seeded legacy clone/layout backups.
 6. Unsupported upstream shapes (broken `sheet-tabs/main.js`, invalid layout JSON) fail safely without modifying targets.
-7. Uninstall restores `main` layout when active, removes owned resources and the owned key/symlink, keeps unrelated files and all backups, and reports kept backups.
-8. Second uninstall is clean/idempotent.
+7. Uninstall restores `main` layout when active, removes owned resources, the owned key/symlink, and seeded legacy backups, keeps unrelated files, and reports each legacy backup removal.
+8. Second uninstall is clean/idempotent and creates no backups.
 9. `HERDR_APP_HOME=/` is refused by install and uninstall before changes.
 10. Uninstall uses the `jq` fallback when `node` is absent (skipped if `jq` not installed).
 
@@ -107,9 +107,9 @@ CI does not run `herdr-app check`, JS view/UI tests, or end-to-end Herdr app tes
 
 ## Manual verification checklist
 
-- `make install` on a clean `HERDR_APP_HOME` and `FLINTS_BIN_DIR`; confirm output, backups, `herdr-app check` pass, `mods/flints-tabs` and `layouts/flints.json` created when `sheet-tabs`/`main.json` exist.
+- `make install` on a clean `HERDR_APP_HOME` and `FLINTS_BIN_DIR`; confirm output, no `.bak` files are created, `herdr-app check` pass, `mods/flints-tabs` and `layouts/flints.json` created when `sheet-tabs`/`main.json` exist.
 - Open Herdr: `cmd-shift-f` / Flints button opens the panel; Issues/PRs tabs load; `↗` opens a detail pane `pane.split`; `Cmd+Shift+R` refreshes; `Esc` closes.
 - Detail shows description, comments, related refs, solver reports (if present), PR tabs (Conversation/Commits/Files), review threads/diff rows.
 - Solve menu lists agents; selecting one opens a right terminal, runs `hc wait` + `hc send`, and the agent starts `flints solve ...`. Verify failure status and clipboard fallback by temporarily hiding an agent binary.
 - CLI smoke: `flints help`, `flints issue list --limit 5`, `flints context issue <n>`, `flints context pr <n> --json`, `flints solve pr <n>`, dry-run + `--apply` write commands against a test repository.
-- Rerun `make install` (idempotency), then `make uninstall` and confirm unrelated files/backups remain.
+- Rerun `make install` (idempotency and no new backups), then `make uninstall` and confirm unrelated files remain, owned legacy backups are gone, and no `.bak` files remain.

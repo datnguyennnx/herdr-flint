@@ -40,8 +40,10 @@ assert_link() {
   [ -L "$1" ] || fail_test "$1 is not a symlink"
   assert_eq "$(readlink "$1")" "$2" "$1 points to wrong target"
 }
-count_matches() {
-  find "$1" -type f -name "$2" 2>/dev/null | wc -l | tr -d ' '
+assert_no_backups() {
+  local found
+  found="$(find "$@" \( -type f -o -type l \) -name '*.bak*' -print 2>/dev/null || true)"
+  [ -z "$found" ] || fail_test "unexpected backup files: $found"
 }
 count_lines() {
   grep -Fc -- "$1" "$2" 2>/dev/null || true
@@ -114,7 +116,6 @@ export function toolbar(panelIcons, enabled, h_flex) {
     .when(panelIcons && enabled.includes("prs"), (b) => b);
 }
 EOF
-cp -- "$app_home/mods/sheet-tabs/main.js" "$tmp/original-sheet-main.js"
 cat > "$app_home/mods/sheet-tabs/mod.json" <<'EOF'
 {"name":"sheet-tabs","title":"Sheet tabs"}
 EOF
@@ -139,11 +140,18 @@ cat > "$app_home/keys.json" <<'EOF'
   }
 }
 EOF
-cp -- "$app_home/keys.json" "$tmp/original-keys.json"
 printf '#!/usr/bin/env bash\necho user flints wrapper\n' > "$bin_dir/flints"
 
 # Put an obsolete-owned fixture file into the first install so upgrade pruning is exercised.
 printf 'export const obsolete = true;\n' > "$src/app/mods/herdr-flints/core/obsolete.js"
+
+# Seed legacy Flints backups to verify install removes them and never creates new ones.
+mkdir -p "$app_home/mods/flints-tabs" "$app_home/mods/herdr-flints"
+for p in "$app_home/keys.json.bak" "$app_home/keys.json.bak-install-old" \
+  "$app_home/keys.json.bak-uninstall-old" "$app_home/layouts/flints.json.bak-old" \
+  "$app_home/mods/flints-tabs/main.js.bak" "$app_home/mods/herdr-flints/main.js.bak" \
+  "$bin_dir/flints.bak-install-old"; do printf 'legacy\n' > "$p"; done
+ln -s /nonexistent "$bin_dir/flints.bak-link"
 
 run_install() {
   local log="$1"
@@ -168,33 +176,28 @@ assert_file "$mod_dir/.flints-manifest"
 assert_contains "$mod_dir/.flints-manifest" "core/obsolete.js"
 assert_contains "$mod_dir/.flints-manifest" "bin/herdr-flints"
 assert_link "$bin_dir/flints" "$mod_dir/bin/herdr-flints"
-assert_eq "$(count_matches "$bin_dir" 'flints.bak-install-*')" "1" "expected one flints link backup"
-assert_contains "$(find "$bin_dir" -type f -name 'flints.bak-install-*' | head -n 1)" "user flints wrapper"
 assert_contains "$app_home/keys.json" "cmd-shift-x"
 assert_contains "$app_home/keys.json" "cmd-shift-f"
-assert_eq "$(count_matches "$app_home" 'keys.json.bak-install-*')" "1" "expected one keys backup"
-assert_file "$(find "$app_home" -maxdepth 1 -type f -name 'keys.json.bak-install-*' | head -n 1)"
 assert_contains "$app_home/mods/flints-tabs/main.js" "panel-flints"
 assert_contains "$app_home/mods/flints-tabs/main.js" 'enabled.includes("changes")'
-assert_file "$bar_dir/main.js.bak"
-cmp -s -- "$tmp/original-sheet-main.js" "$bar_dir/main.js.bak" || fail_test "bar baseline backup differs from sheet-tabs source"
 assert_file "$bar_dir/flints.svg"
 assert_file "$bar_dir/mod.json"
 assert_contains "$app_home/layouts/flints.json" '"mod": "flints-tabs"'
 assert_contains "$app_home/layouts/flints.json" '"title": "Herdr (Flints)"'
 cmp -s -- "$tmp/original-main-layout.json" "$app_home/layouts/main.json" || fail_test "main layout was modified"
 assert_file "$app_home/mods/other-mod/main.js"
+assert_no_backups "$app_home" "$bin_dir"
 assert_contains "$log1" "==> modified $mod_dir/main.js"
 assert_contains "$log1" "==> modified $app_home/keys.json"
-assert_contains "$log1" "==> backup $app_home/keys.json.bak-install-"
-ok "first install creates mod, binary link, keys binding, bar clone, layout, and backups"
+assert_contains "$log1" "==> removed legacy backup $app_home/keys.json.bak"
+assert_contains "$log1" "==> removed legacy backup $bin_dir/flints.bak-install-old"
+assert_not_contains "$log1" "==> backup " "install created a backup"
+ok "first install creates mod, binary link, keys binding, bar clone, layout, and removes legacy backups"
 
 # 2. Idempotent rerun
 keys_before="$(cat "$app_home/keys.json")"
 bar_before="$(cat "$bar_dir/main.js")"
 layout_before="$(cat "$app_home/layouts/flints.json")"
-keys_backups_before="$(count_matches "$app_home" 'keys.json.bak-*')"
-bar_backups_before="$(count_matches "$bar_dir" '*.bak*')"
 log2="$tmp/install2.log"
 if ! run_install "$log2"; then
   cat "$log2" >&2
@@ -204,8 +207,7 @@ assert_eq "$(cat "$app_home/keys.json")" "$keys_before" "keys.json changed on re
 assert_eq "$(cat "$bar_dir/main.js")" "$bar_before" "bar main.js changed on rerun"
 assert_eq "$(cat "$app_home/layouts/flints.json")" "$layout_before" "flints layout changed on rerun"
 assert_eq "$(count_lines 'panel-flints' "$bar_dir/main.js")" "1" "panel-flints duplicated on rerun"
-assert_eq "$(count_matches "$app_home" 'keys.json.bak-*')" "$keys_backups_before" "new keys backup on rerun"
-assert_eq "$(count_matches "$bar_dir" '*.bak*')" "$bar_backups_before" "new bar backup on rerun"
+assert_no_backups "$app_home" "$bin_dir"
 assert_not_contains "$log2" "==> modified " "rerun modified files unexpectedly"
 assert_not_contains "$log2" "==> backup " "rerun created backups unexpectedly"
 ok "rerun is idempotent"
@@ -214,6 +216,7 @@ ok "rerun is idempotent"
 rm -f -- "$src/app/mods/herdr-flints/core/obsolete.js"
 printf 'user note\n' > "$mod_dir/notes.txt"
 printf '#!/usr/bin/env bash\necho user tool\n' > "$mod_dir/bin/user-tool"
+printf 'legacy upgrade key\n' > "$app_home/keys.json.bak-uninstall-upgrade"
 log3="$tmp/install3.log"
 if ! run_install "$log3"; then
   cat "$log3" >&2
@@ -224,6 +227,7 @@ assert_file "$mod_dir/notes.txt"
 assert_file "$mod_dir/bin/user-tool"
 assert_link "$bin_dir/flints" "$mod_dir/bin/herdr-flints"
 assert_contains "$log3" "==> removed obsolete $mod_dir/core/obsolete.js"
+assert_no_backups "$app_home" "$bin_dir"
 ok "upgrade prunes obsolete managed files and keeps unrelated files"
 
 # 3b. Legacy install without a manifest still prunes stale owned files
@@ -239,7 +243,7 @@ assert_file "$mod_dir/notes.txt"
 assert_file "$mod_dir/.flints-manifest"
 ok "manifest-less upgrade prunes stale files in owned directories"
 
-# 4. Upgrade refreshes cloned bar/layout and backs up user changes
+# 4. Upgrade refreshes cloned bar/layout without backups and removes legacy backups
 printf '\n// user tweak\n' >> "$bar_dir/main.js"
 cat > "$app_home/mods/sheet-tabs/main.js" <<'EOF'
 export function toolbar(panelIcons, enabled, h_flex) {
@@ -265,7 +269,7 @@ cat > "$app_home/layouts/main.json" <<'EOF'
   }
 }
 EOF
-bar_backup_before="$(find "$bar_dir" -maxdepth 1 -type f -name 'main.js.bak-*' | wc -l | tr -d ' ')"
+printf 'legacy bar upgrade\n' > "$bar_dir/main.js.bak"; printf 'legacy layout upgrade\n' > "$app_home/layouts/flints.json.bak-upgrade"
 log4="$tmp/setup-bar-upgrade.log"
 if ! PATH="$mock_bin:$PATH" HOME="$home_dir" HERDR_APP_HOME="$app_home" FAKE_HERDR_LOG="$tmp/herdr.log" \
   /bin/bash "$src/scripts/setup-bar.sh" >"$log4" 2>&1; then
@@ -275,17 +279,14 @@ fi
 assert_contains "$bar_dir/main.js" "upstreamVersion = 2"
 assert_contains "$bar_dir/main.js" "panel-flints"
 assert_eq "$(count_lines 'panel-flints' "$bar_dir/main.js")" "1" "panel-flints duplicated after upgrade"
+assert_not_contains "$bar_dir/main.js" "// user tweak" "old user tweak unexpectedly retained"
 assert_contains "$bar_dir/mod.json" "Sheet tabs v2"
 assert_contains "$app_home/layouts/flints.json" '"updated": true'
-assert_eq "$(find "$bar_dir" -maxdepth 1 -type f -name 'main.js.bak-*' | wc -l | tr -d ' ')" "$((bar_backup_before + 1))" "missing main.js upgrade backup"
-upgraded_backup="$(find "$bar_dir" -maxdepth 1 -type f -name 'main.js.bak-*' | LC_ALL=C sort | tail -n 1)"
-assert_contains "$upgraded_backup" "// user tweak"
-assert_eq "$(count_matches "$bar_dir" 'mod.json.bak-*')" "1" "missing mod.json upgrade backup"
-assert_eq "$(count_matches "$app_home/layouts" 'flints.json.bak-*')" "1" "missing layout upgrade backup"
-assert_contains "$log4" "==> backup $upgraded_backup"
+assert_no_backups "$app_home" "$bin_dir"
+assert_contains "$log4" "==> removed legacy backup $bar_dir/main.js.bak"
 assert_contains "$log4" "==> modified $bar_dir/main.js"
 assert_contains "$log4" "==> modified $app_home/layouts/flints.json"
-ok "setup-bar refreshes clones on upgrade and preserves user changes in backups"
+ok "setup-bar refreshes clones on upgrade without backups and removes legacy backups"
 
 # 4b. Unsupported upstream shape fails safely without touching clones
 cp -- "$bar_dir/main.js" "$tmp/bar-before-failure.js"
@@ -312,8 +313,11 @@ assert_contains "$log_bad_layout" "invalid JSON"
 cmp -s -- "$tmp/bad-layout-before.json" "$tmp/bad-layout.json" || fail_test "invalid layout file was modified"
 ok "unsupported upstream shapes fail safely with clear errors"
 
-# 5. Uninstall removes owned resources, restores layout, keeps unrelated files and backups
-keys_before_uninstall="$(cat "$app_home/keys.json")"
+# 5. Uninstall removes owned resources, restores layout, removes owned backups, keeps unrelated files
+for p in "$app_home/keys.json.bak" "$app_home/keys.json.bak-install-old" \
+  "$app_home/keys.json.bak-uninstall-old" "$app_home/layouts/flints.json.bak-old" \
+  "$bar_dir/main.js.bak" "$mod_dir/main.js.bak" "$bin_dir/flints.bak-install-old"; do printf 'legacy\n' > "$p"; done
+ln -s /nonexistent "$bin_dir/flints.bak-link"
 log5="$tmp/uninstall.log"
 herdr_uninstall_log="$tmp/herdr-uninstall.log"
 if ! PATH="$mock_bin:$PATH" HOME="$home_dir" HERDR_APP_HOME="$app_home" FLINTS_BIN_DIR="$bin_dir" \
@@ -332,30 +336,22 @@ assert_no_path "$mod_dir/.flints-manifest" "mod manifest was not removed"
 assert_no_path "$bar_dir/main.js" "bar main.js was not removed"
 assert_no_path "$bar_dir/flints.svg" "bar svg was not removed"
 assert_no_path "$bar_dir/mod.json" "bar mod.json was not removed"
-assert_file "$bar_dir/main.js.bak"
-assert_eq "$(find "$bar_dir" -maxdepth 1 -type f -name 'main.js.bak-*' | wc -l | tr -d ' ')" "1" "bar upgrade backup was deleted"
-assert_contains "$(find "$bar_dir" -maxdepth 1 -type f -name 'main.js.bak-*' | head -n 1)" "// user tweak"
 assert_no_path "$app_home/layouts/flints.json" "flints layout was not removed"
-assert_eq "$(count_matches "$app_home/layouts" 'flints.json.bak-*')" "1" "layout backup was deleted"
 assert_file "$app_home/mods/other-mod/main.js"
 assert_contains "$app_home/keys.json" "cmd-shift-x"
 assert_not_contains "$app_home/keys.json" "cmd-shift-f" "flints keybinding was not removed"
-assert_eq "$(count_matches "$app_home" 'keys.json.bak-uninstall-*')" "1" "missing keys uninstall backup"
-keys_backup="$(find "$app_home" -maxdepth 1 -type f -name 'keys.json.bak-uninstall-*' | head -n 1)"
-assert_eq "$(cat "$keys_backup")" "$keys_before_uninstall" "uninstall keys backup differs from pre-uninstall keys"
-assert_eq "$(count_matches "$bin_dir" 'flints.bak-install-*')" "1" "bin backup was deleted"
+assert_no_backups "$app_home" "$bin_dir"
 assert_contains "$herdr_uninstall_log" "layout.switch"
 assert_contains "$herdr_uninstall_log" "main"
 assert_contains "$log5" "restored main layout"
-assert_contains "$log5" "==> backup $keys_backup"
 assert_contains "$log5" "==> removed Flints mod, bar, layout, flints CLI link, cmd-shift-f binding"
-assert_contains "$log5" "==> kept backup $keys_backup"
-assert_contains "$log5" "==> kept backup"
-ok "uninstall removes owned resources and reports retained backups"
+assert_contains "$log5" "==> removed legacy backup $app_home/keys.json.bak"
+assert_contains "$log5" "==> removed legacy backup $mod_dir/main.js.bak"
+assert_not_contains "$log5" "==> kept backup" "uninstall kept a backup"
+ok "uninstall removes owned resources and owned backups, keeps unrelated files"
 
 # 5b. Uninstall rerun is clean
 keys_after_uninstall="$(cat "$app_home/keys.json")"
-keys_uninstall_backups="$(count_matches "$app_home" 'keys.json.bak-uninstall-*')"
 log6="$tmp/uninstall2.log"
 if ! PATH="$mock_bin:$PATH" HOME="$home_dir" HERDR_APP_HOME="$app_home" FLINTS_BIN_DIR="$bin_dir" \
   FAKE_HERDR_STATUS='{"layout":"main"}' FAKE_HERDR_LOG="$herdr_uninstall_log" \
@@ -365,7 +361,8 @@ if ! PATH="$mock_bin:$PATH" HOME="$home_dir" HERDR_APP_HOME="$app_home" FLINTS_B
 fi
 assert_contains "$log6" "nothing to remove"
 assert_eq "$(cat "$app_home/keys.json")" "$keys_after_uninstall" "second uninstall changed keys.json"
-assert_eq "$(count_matches "$app_home" 'keys.json.bak-uninstall-*')" "$keys_uninstall_backups" "second uninstall created keys backup"
+assert_no_backups "$app_home" "$bin_dir"
+assert_not_contains "$log6" "==> removed legacy backup " "second uninstall removed backups"
 ok "uninstall rerun is clean and idempotent"
 
 # 6. Unsafe HERDR_APP_HOME is refused before changes
@@ -387,7 +384,7 @@ jq_path="$(command -v jq 2>/dev/null || true)"
 if [ -n "$jq_path" ]; then
   no_node_bin="$tmp/no-node-bin"
   mkdir -p "$no_node_bin"
-  for tool in bash cp date find grep jq ls readlink rm rmdir sort cat; do
+  for tool in bash cp date find grep jq ls readlink rm rmdir sort cat mv; do
     tool_path="$(command -v "$tool" 2>/dev/null || true)"
     if [ -n "$tool_path" ]; then
       ln -sf "$tool_path" "$no_node_bin/$tool"
@@ -402,6 +399,7 @@ if [ -n "$jq_path" ]; then
     cat > "$jq_home/keys.json" <<'EOF'
 {"global":{"cmd-shift-f":"mod.open:herdr-flints","cmd-shift-x":"mod.open:other"}}
 EOF
+    printf 'legacy jq key\n' > "$jq_home/keys.json.bak-install-old"
     log_jq="$tmp/jq-uninstall.log"
     if ! PATH="$mock_bin:$no_node_bin" HOME="$home_dir" HERDR_APP_HOME="$jq_home" FLINTS_BIN_DIR="$jq_bin" \
       FAKE_HERDR_STATUS='{"layout":"main"}' /bin/bash "$src/scripts/uninstall.sh" >"$log_jq" 2>&1; then
@@ -410,8 +408,9 @@ EOF
     fi
     assert_contains "$jq_home/keys.json" "cmd-shift-x"
     assert_not_contains "$jq_home/keys.json" "cmd-shift-f" "jq fallback did not remove key"
-    assert_eq "$(count_matches "$jq_home" 'keys.json.bak-uninstall-*')" "1" "jq fallback did not back up keys"
-    assert_contains "$log_jq" "==> backup "
+    assert_no_backups "$jq_home" "$jq_bin"
+    assert_contains "$log_jq" "==> removed legacy backup $jq_home/keys.json.bak-install-old"
+    assert_not_contains "$log_jq" "==> backup " "jq fallback created a backup"
     ok "uninstall uses jq fallback when node is missing"
   fi
 else

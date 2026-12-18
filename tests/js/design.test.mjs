@@ -466,26 +466,98 @@ test("views and solve controls render with shared tokens and helpers", () => {
   assert.ok(hasCall(status, "rounded", 8));
 });
 
-test("anchoredMenu renders through gpui-base Popup above content", () => {
+test("anchoredMenu renders through gpui-base Popup below content", () => {
   const trigger = { kind: "trigger" };
   const menu = solveUi.agentMenu(SAMPLE_THEME, { solveAgents: [{ key: "claude", name: "Claude" }] }, () => {});
-  const popup = solveUi.anchoredMenu(trigger, menu, { id: "flints-solve-popup", anchor: "bottom_right" });
+  const popup = solveUi.anchoredMenu(trigger, menu, { id: "flints-solve-popup" });
   assert.ok(popup);
   assert.ok(hasCall(popup, "trigger", trigger));
   assert.ok(hasCall(popup, "id", "flints-solve-popup"));
   assert.ok(hasCall(popup, "flex_none"));
-  assert.ok(hasCall(popup, "anchor", "bottom_right"));
+  assert.ok(hasCall(popup, "anchor", "top_right"));
+  assert.ok(!hasCall(popup, "anchor", "bottom_right"));
   assert.ok(hasCall(popup, "content", menu));
   assert.ok(!hasCall(popup, "children"));
   assert.ok(!hasCall(popup, "child"));
 
+  const explicit = solveUi.anchoredMenu(trigger, menu, { anchor: "top_right" });
+  assert.ok(hasCall(explicit, "anchor", "top_right"));
+
   const closed = solveUi.anchoredMenu(trigger, null);
   assert.ok(hasCall(closed, "trigger", trigger));
   assert.ok(hasCall(closed, "id", "flints-solve-popup"));
-  assert.ok(hasCall(closed, "anchor", "bottom_right"));
+  assert.ok(hasCall(closed, "anchor", "top_right"));
   assert.ok(!hasCall(closed, "content"));
   assert.ok(!hasCall(closed, "children"));
   assert.equal(solveUi.anchoredMenu(null, menu), null);
+});
+
+function collectElements(root, out = []) {
+  if (!root || typeof root !== "object") return out;
+  if (Array.isArray(root)) {
+    for (const item of root) collectElements(item, out);
+    return out;
+  }
+  if (Array.isArray(root.calls)) {
+    out.push(root);
+    if (Array.isArray(root.items)) collectElements(root.items, out);
+  }
+  return out;
+}
+
+test("solver menus in detail, list, and PR detail anchor downward", () => {
+  const state = {
+    tab: "issues",
+    repo: { owner: "ada", repo: "herdr" },
+    items: [{ number: 7, title: "Fix", author: "ada", labels: [], updatedAt: null }],
+    selected: 0,
+    solveAgents: [],
+    solveAgentsLoaded: true,
+  };
+  const list = listView.renderList({ theme: SAMPLE_THEME, state, actions: ACTIONS });
+  const detail = detailView.renderDetail({
+    theme: SAMPLE_THEME,
+    state: {
+      issue: { number: 7, title: "Fix", author: { login: "ada" }, state: "OPEN", labels: [] },
+      blocks: [{ type: "prose", text: "Body" }],
+      codeStates: [],
+      comments: [],
+      references: [],
+      report: null,
+    },
+    actions: ACTIONS,
+  });
+  const prDetail = prDetailView.renderPrDetail({
+    theme: SAMPLE_THEME,
+    state: {
+      pr: {
+        number: 12,
+        title: "PR",
+        author: { login: "ada" },
+        state: "OPEN",
+        labels: [],
+        comments: [],
+        reviews: [],
+        commits: [],
+        createdAt: null,
+        updatedAt: null,
+      },
+      prTab: "conversation",
+      prepared: { bodyBlocks: [{ type: "prose", text: "Body" }], timeline: [] },
+      references: [],
+      files: [],
+      report: null,
+    },
+    actions: ACTIONS,
+  });
+  for (const tree of [list, detail, prDetail]) {
+    const anchored = collectElements(tree).filter((el) => hasCall(el, "anchor"));
+    assert.ok(anchored.length > 0);
+    for (const el of anchored) {
+      assert.ok(hasCall(el, "anchor", "top_right"));
+      assert.ok(!hasCall(el, "anchor", "bottom_right"));
+    }
+  }
 });
 
 test("solve button changes only its background on hover and focus", () => {

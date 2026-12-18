@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Removes herdr-flints, the cloned flints-tabs bar, the cloned flints layout, and our keybinding; unrelated files and backups are kept.
+# Removes herdr-flints, the cloned flints-tabs bar, the cloned flints layout, our keybinding, and owned legacy Flints backups; unrelated files are kept.
 set -euo pipefail
 
 fail() {
@@ -104,6 +104,34 @@ if command -v herdr-app >/dev/null 2>&1; then
   fi
 fi
 
+remove_legacy_backup() {
+  local path="$1"
+  case "$path" in "$app_home"/*|"$bin_dir"/*) ;; *) echo "uninstall: refusing legacy backup outside app home/bin dir: $path" >&2; return 0 ;; esac
+  [ -L "$path" ] || [ -f "$path" ] || return 0
+  rm -f -- "$path" && echo "==> removed legacy backup $path"
+}
+
+cleanup_legacy_backups() {
+  local path rel mod_manifest
+  for path in "$app_home/keys.json.bak" "$app_home"/keys.json.bak-install-* "$app_home"/keys.json.bak-uninstall-* "$bin_dir"/flints.bak*; do remove_legacy_backup "$path"; done
+  if [ -d "$app_home/layouts" ] && [ ! -L "$app_home/layouts" ]; then
+    for path in "$app_home"/layouts/flints.json.bak*; do remove_legacy_backup "$path"; done
+  fi
+  if [ -d "$app_home/mods/herdr-flints" ] && [ ! -L "$app_home/mods" ] && [ ! -L "$app_home/mods/herdr-flints" ]; then
+    mod_manifest="$app_home/mods/herdr-flints/.flints-manifest"
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      case "$rel" in /*|*..*|.*) continue ;; esac
+      for path in "$app_home/mods/herdr-flints/$rel".bak*; do remove_legacy_backup "$path"; done
+    done < <(
+      if [ -f "$mod_manifest" ] && [ ! -L "$mod_manifest" ]; then cat -- "$mod_manifest"; else printf '%s\n' mod.json main.js bin/herdr-flints; fi
+    )
+  fi
+  if [ -d "$app_home/mods/flints-tabs" ] && [ ! -L "$app_home/mods" ] && [ ! -L "$app_home/mods/flints-tabs" ]; then
+    while IFS= read -r -d '' path; do remove_legacy_backup "$path"; done < <(find "$app_home/mods/flints-tabs" -mindepth 1 \( -type f -o -type l \) \( -name '*.bak' -o -name '*.bak-*' \) -print0)
+  fi
+}
+
 remove_mod_tree() {
   local dir="$1" label="$2" mode="$3"
   case "$dir" in
@@ -168,12 +196,14 @@ remove_mod_tree() {
   fi
   if [ -d "$dir" ]; then
     if [ -n "$(ls -A "$dir" 2>/dev/null || true)" ]; then
-      echo "==> kept unrelated files or backups in $dir"
+      echo "==> kept unrelated files in $dir"
     else
       rmdir -- "$dir" 2>/dev/null || true
     fi
   fi
 }
+
+cleanup_legacy_backups
 
 remove_mod_tree "$app_home/mods/herdr-flints" "Flints mod" "flints-mod"
 remove_mod_tree "$app_home/mods/flints-tabs" "bar" "flints-tabs"
@@ -213,11 +243,6 @@ if (global["cmd-shift-f"] !== "mod.open:herdr-flints") {
   process.exit(0);
 }
 delete global["cmd-shift-f"];
-const stamp = Date.now();
-let backup = `${file}.bak-uninstall-${stamp}`;
-let n = 0;
-while (fs.existsSync(backup)) backup = `${file}.bak-uninstall-${stamp}-${++n}`;
-fs.copyFileSync(file, backup);
 const tmp = `${file}.flints-tmp-${process.pid}`;
 const mode = fs.statSync(file).mode & 0o777;
 try {
@@ -231,7 +256,6 @@ try {
   console.error(`uninstall: cannot write ${file}: ${err.message}`);
   process.exit(1);
 }
-console.log(`backup ${backup}`);
 console.log("removed");
 ' "$keys_file")"; then
       fail "could not update $keys_file"
@@ -239,9 +263,6 @@ console.log("removed");
     key_changed=0
     while IFS= read -r line; do
       case "$line" in
-        backup\ *)
-          echo "==> backup ${line#backup }"
-          ;;
         removed)
           key_changed=1
           ;;
@@ -258,19 +279,10 @@ console.log("removed");
   elif command -v jq >/dev/null 2>&1; then
     current_key="$(jq -r 'if (.global | type) == "object" then (.global["cmd-shift-f"] // empty) else empty end' "$keys_file" 2>/dev/null || true)"
     if [ "$current_key" = "mod.open:herdr-flints" ]; then
-      stamp="$(date +%s)"
-      backup="${keys_file}.bak-uninstall-${stamp}"
-      suffix=0
-      while [ -e "$backup" ]; do
-        suffix=$((suffix + 1))
-        backup="${keys_file}.bak-uninstall-${stamp}-${suffix}"
-      done
-      cp -- "$keys_file" "$backup"
       tmp_file="${keys_file}.flints-tmp-$$"
+      cp -p -- "$keys_file" "$tmp_file"
       if jq '.global |= (if (type == "object") then del(.["cmd-shift-f"]) else . end)' "$keys_file" >"$tmp_file" 2>/dev/null; then
-        cat -- "$tmp_file" >"$keys_file"
-        rm -f -- "$tmp_file"
-        echo "==> backup $backup"
+        mv -f -- "$tmp_file" "$keys_file"
         record_removed "cmd-shift-f binding"
       else
         rm -f -- "$tmp_file"
@@ -284,25 +296,6 @@ console.log("removed");
   fi
 fi
 
-report_backups() {
-  {
-    if [ -d "$app_home" ]; then
-      find "$app_home" -maxdepth 1 -type f -name 'keys.json.bak-*' -print 2>/dev/null || true
-    fi
-    if [ -d "$app_home/layouts" ]; then
-      find "$app_home/layouts" -maxdepth 1 \( -type f -o -type l \) -name 'flints.json.bak*' -print 2>/dev/null || true
-    fi
-    if [ -d "$app_home/mods/flints-tabs" ]; then
-      find "$app_home/mods/flints-tabs" -type f \( -name '*.bak' -o -name '*.bak-*' \) -print 2>/dev/null || true
-    fi
-    if [ -d "$bin_dir" ]; then
-      find "$bin_dir" -maxdepth 1 \( -type f -o -type l \) -name 'flints.bak-*' -print 2>/dev/null || true
-    fi
-  } | LC_ALL=C sort -u | while IFS= read -r path; do
-    [ -n "$path" ] && echo "==> kept backup $path"
-  done
-}
-
 if [ -n "$removed_items" ]; then
   echo "==> removed $removed_items"
 elif [ "$restored_layout" -eq 0 ]; then
@@ -311,4 +304,3 @@ fi
 if [ -n "$removed_items" ] || [ "$restored_layout" -eq 1 ]; then
   echo "Done."
 fi
-report_backups

@@ -194,7 +194,7 @@ function solveChip(c, state, actions, index, item, kind, target, menu) {
     });
   return anchoredMenu(trigger, menu, {
     id: `flints-list-solve-popup-${index}`,
-    anchor: "bottom_right",
+    anchor: "top_right",
   });
 }
 

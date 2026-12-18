@@ -177,7 +177,7 @@ function header(t, issue, state, actions) {
   });
   if (solveControl) {
     actionChildren.push(
-      anchoredMenu(solveControl, menu, { id: "flints-solve-popup", anchor: "bottom_right" }),
+      anchoredMenu(solveControl, menu, { id: "flints-solve-popup", anchor: "top_right" }),
     );
   }
   const actionRow = h_flex()

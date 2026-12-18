@@ -104,9 +104,9 @@ The mod is the only component that talks to the user interface and launches proc
 | Path | Responsibility |
 | --- | --- |
 | `scripts/install.sh` | Build, copy mod+binary with manifest, link `flints`, merge key binding, `herdr-app check`, bar setup. |
-| `scripts/setup-bar.sh` | Clone `sheet-tabs` → `flints-tabs` and `layouts/main.json` → `layouts/flints.json` with backups; originals untouched. |
+| `scripts/setup-bar.sh` | Clone `sheet-tabs` → `flints-tabs` and `layouts/main.json` → `layouts/flints.json` atomically without backups, removing owned legacy clone/layout backups; originals untouched. |
 | `scripts/patch-bar.mjs` / `scripts/patch-layout.mjs` | Surgical, atomic patches for the bar button and layout mod pointer; fail safely on unsupported shapes. |
-| `scripts/uninstall.sh` | Restore main layout if active, remove owned resources via manifest, prune key/link only if owned, report backups. |
+| `scripts/uninstall.sh` | Restore main layout if active, remove owned resources via manifest, prune key/link only if owned, remove owned legacy backups atomically without creating new ones. |
 | `scripts/tests/install-test.sh` | Isolated install/upgrade/uninstall tests with mocked `cargo`/`herdr-app`. |
 | `Makefile` | `install`, `uninstall`, `test`, `test-js`, `lint`, `check`. |
 | `.github/workflows/ci.yml` | Ubuntu CI: rustfmt, clippy, cargo test, Node 20 JS tests, installer tests. |

@@ -146,9 +146,9 @@ This document lists security threats Flints considers, the mitigations implement
 
 **Threat:** Wrong `HERDR_APP_HOME`/`FLINTS_BIN_DIR`, malicious manifest, symlink tricks, or failed partial writes damage user files.
 
-**Mitigations:** path validation (absolute, no newlines, refuse `/`), `remove_path` restricted under `app_home`, manifest entries filtered for absolute/`..`/dot entries, refusal to replace directories with files, manifest-driven owned-file pruning (unrelated files preserved), backups for keys/bar/layout/link before modification, atomic JSON writes, deep backups preserved, `herdr-app check` gate before declaring install success, unsupported upstream shapes fail without modifying targets. `herdr-app check` is skipped if unavailable; install reports it.
+**Mitigations:** path validation (absolute, no newlines, refuse `/`), `remove_path` restricted under `app_home`, manifest entries filtered for absolute/`..`/dot entries, refusal to replace directories with files, manifest-driven owned-file pruning (unrelated files preserved), atomic temp+rename writes/replacements for mod files/binary/manifest/keys/bar/layout/link with no backup creation, safe removal of owned legacy Flints backups without following symlinked directories, `herdr-app check` gate before declaring install success, unsupported upstream shapes fail without modifying targets. `herdr-app check` is skipped if unavailable; install reports it.
 
-**Residual risk:** Running install/uninstall with an intentionally wrong but valid `HERDR_APP_HOME`/`FLINTS_BIN_DIR` affects that location (owned files/backups). Scripts require `cargo`/`node`/`herdr-app`; a malicious one in PATH is trusted. Uninstall restores `main` layout if `herdr-app status` reports `flints` and removes our owned files; leftovers/backups remain intentionally.
+**Residual risk:** Running install/uninstall with an intentionally wrong but valid `HERDR_APP_HOME`/`FLINTS_BIN_DIR` affects that location (owned files and owned legacy backups). Scripts require `cargo`/`node`/`herdr-app`; a malicious one in PATH is trusted. Uninstall restores `main` layout if `herdr-app status` reports `flints` and removes our owned files and owned legacy backups; unrelated leftovers remain intentionally.
 
 ### 11. Solver report spoofing / social engineering
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Clones sheet-tabs and layouts/main.json into flints-tabs and layouts/flints.json with a Flints button; originals are never modified.
-# Safe to rerun; user changes are backed up and backup paths are reported.
+# Safe to rerun; clones/layout are replaced atomically without backups and owned legacy backups are removed.
 set -euo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,29 +53,21 @@ run_patch() {
 }
 
 desired_bar="$tmpdir/main.js"
-cp -- "$sheet_bar" "$desired_bar"
+cp -p -- "$sheet_bar" "$desired_bar"
 run_patch "$here/patch-bar.mjs" "$desired_bar"
 
 desired_layout="$tmpdir/flints.json"
-cp -- "$main_layout" "$desired_layout"
+cp -p -- "$main_layout" "$desired_layout"
 run_patch "$here/patch-layout.mjs" "$desired_layout"
 
-unique_backup() {
-  local target="$1" base suffix=0 candidate
-  base="${target}.bak-$(date +%s)"
-  candidate="$base"
-  while [ -e "$candidate" ] || [ -L "$candidate" ]; do
-    suffix=$((suffix + 1))
-    candidate="${base}-${suffix}"
-  done
-  printf '%s\n' "$candidate"
-}
-
-backup_file() {
-  local target="$1" backup
-  backup="$(unique_backup "$target")"
-  cp -- "$target" "$backup"
-  echo "==> backup $backup"
+atomic_copy() {
+  local src="$1" dest="$2" dir tmp
+  if [ -d "$dest" ] && [ ! -L "$dest" ]; then fail "cannot replace directory $dest with file"; fi
+  dir="$(dirname -- "$dest")"
+  mkdir -p "$dir"
+  tmp="$(mktemp "$dir/.flints-tmp.XXXXXX")"
+  cp -p -- "$src" "$tmp" || { rm -f -- "$tmp"; return 1; }
+  mv -f -- "$tmp" "$dest"
 }
 
 mod_dir="$app_home/mods/flints-tabs"
@@ -98,15 +90,7 @@ while IFS= read -r rel; do
   if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s -- "$src" "$dest"; then
     :
   else
-    if [ -d "$dest" ] && [ ! -L "$dest" ]; then
-      fail "cannot replace directory $dest with file"
-    fi
-    if [ -e "$dest" ] || [ -L "$dest" ]; then
-      backup_file "$dest"
-    fi
-    mkdir -p "$(dirname -- "$dest")"
-    rm -f -- "$dest"
-    cp -- "$src" "$dest"
+    atomic_copy "$src" "$dest"
     echo "==> modified $dest"
   fi
   printf '%s\n' "$rel" >> "$new_manifest"
@@ -116,34 +100,16 @@ bar_file="$mod_dir/main.js"
 if [ -f "$bar_file" ] && [ ! -L "$bar_file" ] && cmp -s -- "$desired_bar" "$bar_file"; then
   :
 else
-  if [ -d "$bar_file" ] && [ ! -L "$bar_file" ]; then
-    fail "cannot replace directory $bar_file with file"
-  fi
-  if [ -e "$bar_file" ] || [ -L "$bar_file" ]; then
-    backup_file "$bar_file"
-  fi
-  rm -f -- "$bar_file"
-  cp -- "$desired_bar" "$bar_file"
+  atomic_copy "$desired_bar" "$bar_file"
   echo "==> modified $bar_file"
 fi
 printf '%s\n' "main.js" >> "$new_manifest"
-if [ ! -f "$bar_file.bak" ]; then
-  cp -- "$sheet_bar" "$bar_file.bak"
-  echo "==> backup $bar_file.bak"
-fi
 
 svg_dest="$mod_dir/flints.svg"
 if [ -f "$svg_dest" ] && [ ! -L "$svg_dest" ] && cmp -s -- "$svg_src" "$svg_dest"; then
   :
 else
-  if [ -d "$svg_dest" ] && [ ! -L "$svg_dest" ]; then
-    fail "cannot replace directory $svg_dest with file"
-  fi
-  if [ -e "$svg_dest" ] || [ -L "$svg_dest" ]; then
-    backup_file "$svg_dest"
-  fi
-  rm -f -- "$svg_dest"
-  cp -- "$svg_src" "$svg_dest"
+  atomic_copy "$svg_src" "$svg_dest"
   echo "==> modified $svg_dest"
 fi
 printf '%s\n' "flints.svg" >> "$new_manifest"
@@ -172,7 +138,7 @@ find "$mod_dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 if [ -f "$manifest_file" ] && cmp -s -- "$new_manifest" "$manifest_file"; then
   :
 else
-  cp -- "$new_manifest" "$manifest_file"
+  atomic_copy "$new_manifest" "$manifest_file"
   echo "==> modified $manifest_file"
 fi
 
@@ -180,17 +146,27 @@ layout_file="$app_home/layouts/flints.json"
 if [ -f "$layout_file" ] && [ ! -L "$layout_file" ] && cmp -s -- "$desired_layout" "$layout_file"; then
   :
 else
-  if [ -d "$layout_file" ] && [ ! -L "$layout_file" ]; then
-    fail "cannot replace directory $layout_file with file"
-  fi
-  if [ -e "$layout_file" ] || [ -L "$layout_file" ]; then
-    backup_file "$layout_file"
-  fi
-  mkdir -p "$(dirname -- "$layout_file")"
-  rm -f -- "$layout_file"
-  cp -- "$desired_layout" "$layout_file"
+  atomic_copy "$desired_layout" "$layout_file"
   echo "==> modified $layout_file"
 fi
+
+remove_legacy_backup() {
+  local path="$1"
+  case "$path" in "$app_home"/*) ;; *) echo "setup-bar: refusing legacy backup outside app home: $path" >&2; return 0 ;; esac
+  [ -L "$path" ] || [ -f "$path" ] || return 0
+  rm -f -- "$path" && echo "==> removed legacy backup $path"
+}
+
+cleanup_legacy_backups() {
+  local path
+  if [ -d "$app_home/layouts" ] && [ ! -L "$app_home/layouts" ]; then
+    for path in "$app_home"/layouts/flints.json.bak*; do remove_legacy_backup "$path"; done
+  fi
+  if [ -d "$mod_dir" ] && [ ! -L "$app_home/mods" ] && [ ! -L "$mod_dir" ]; then
+    while IFS= read -r -d '' path; do remove_legacy_backup "$path"; done < <(find "$mod_dir" -mindepth 1 \( -type f -o -type l \) \( -name '*.bak' -o -name '*.bak-*' \) -print0)
+  fi
+}
+cleanup_legacy_backups
 
 if command -v herdr-app >/dev/null 2>&1; then
   check_out="$(herdr-app check "$mod_dir" 2>&1)" || {

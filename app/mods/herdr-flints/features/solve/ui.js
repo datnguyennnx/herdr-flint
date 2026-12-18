@@ -325,7 +325,7 @@ export function anchoredMenu(trigger, menu, opts = {}) {
   if (!trigger) return null;
   let popup = Popup.new(opts.id || "flints-solve-popup", trigger)
     .flex_none()
-    .anchor(opts.anchor || "bottom_right");
+    .anchor(opts.anchor || "top_right");
   if (menu) popup = popup.content(menu);
   return popup;
 }

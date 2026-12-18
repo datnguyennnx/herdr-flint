@@ -443,7 +443,7 @@ function actionRow(t, pr, state, actions) {
   });
   if (solveControl) {
     children.push(
-      anchoredMenu(solveControl, menu, { id: "flints-pr-solve-popup", anchor: "bottom_right" }),
+      anchoredMenu(solveControl, menu, { id: "flints-pr-solve-popup", anchor: "top_right" }),
     );
   }
   return h_flex().items_center().justify_between().gap(SPACE.md).w_full().children(children);
