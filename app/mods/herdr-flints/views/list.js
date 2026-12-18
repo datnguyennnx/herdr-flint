@@ -1,6 +1,11 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { issueMeta, issueTitle, prMeta, prTitle } from "../lib/format.js";
+import { tokens } from "../lib/theme.js";
+import {
+  RADIUS, SPACE, TYPE, CONTROL, button, chip, hDivider, iconButton, interactiveRow, segmented,
+  segment, stateMessage,
+} from "../lib/ui.js";
 import { icon } from "../lib/github-ui.js";
 import { solveTargetKey, sameSolveTarget, targetFromItem } from "../core/state.js";
 import { agentMenu, solveStatus } from "../features/solve/ui.js";
@@ -75,163 +80,157 @@ function solveFor(actions, target, index, agentKey, cx) {
   return actions.solveListItem(index, agentKey, cx);
 }
 
-function tabButton(t, actions, tab, label, active) {
-  let caption = div().text_size(13).text_color(active ? t.foreground : t.dim);
-  caption = active ? caption.font_semibold() : caption.hover((s) => s.text_color(t.foreground));
-  return v_flex()
+function tabButton(c, actions, tab, label, active) {
+  let caption = div().text_size(TYPE.bodySmall).text_color(active ? c.fg : c.muted);
+  caption = active ? caption.font_semibold() : caption.hover((s) => s.text_color(c.fg));
+  return segment(c, active)
     .id(`tab-${tab}`)
-    .gap(4)
-    .py(2)
-    .cursor_pointer()
-    .role("tab")
-    .aria_selected(active)
     .accessibility_label(label)
-    .focus((s) => s.bg(t.selected))
     .on_click((_event, cx) => actions.switchTab(tab, cx))
-    .child(caption.child(label))
-    .child(div().h(2).rounded(1).bg(active ? t.accent : t.hover));
+    .child(caption.child(label));
 }
 
-function header(t, state, actions, tab) {
+function header(c, state, actions, tab) {
   const repo = asObject(state.repo);
   const owner = text(repo.owner);
   const name = text(repo.repo || repo.name);
   const repoLabel = owner && name ? `${owner}/${name}` : "Flints";
   return v_flex()
-    .gap(8)
+    .gap(SPACE.md)
     .child(
       div()
         .min_w(0)
-        .text_size(13.5)
+        .text_size(TYPE.rowTitle)
         .font_semibold()
-        .text_color(t.foreground)
+        .text_color(c.fg)
         .truncate()
         .child(repoLabel),
     )
     .child(
-      h_flex()
-        .items_center()
-        .gap(14)
-        .role("tab_list")
-        .child(tabButton(t, actions, "issues", "Issue", tab === "issues"))
-        .child(tabButton(t, actions, "prs", "PR", tab === "prs")),
+      segmented(c).children([
+        tabButton(c, actions, "issues", "Issue", tab === "issues"),
+        tabButton(c, actions, "prs", "PR", tab === "prs"),
+      ]),
     );
 }
 
-function previewChip(t, actions, item, index, idPrefix, label) {
-  return div()
-    .id(`${idPrefix}-${item.number ?? "x"}-${index}`)
-    .h(24)
-    .px(8)
-    .rounded(6)
-    .bg(t.hover)
-    .text_color(t.muted)
-    .hover((s) => s.bg(t.selected).text_color(t.foreground))
-    .focus((s) => s.bg(t.selected).text_color(t.foreground))
-    .role("button")
+function previewChip(c, actions, item, index, idPrefix, label) {
+  return chip(c, {
+    id: `${idPrefix}-${item.number ?? "x"}-${index}`,
+    height: CONTROL.sm,
+    px: SPACE.md,
+    radius: RADIUS.sm,
+    bg: c.hover,
+    fg: c.muted,
+    text: "↗",
+    ariaLabel: label,
+  })
+    .hover((s) => s.bg(c.selected))
+    .focus((s) => s.bg(c.selected).border_color(c.accent))
     .on_click((event, cx) => {
       cx.stop_propagation();
       actions.open(index, cx);
-    })
-    .accessibility_label(label)
-    .child("↗");
+    });
 }
 
-function cardShell(t, state, id, index) {
+function cardShell(c, state, id, index) {
+  const selected = index === state.selected;
   const base = h_flex()
     .id(id)
+    .w_full()
     .items_center()
-    .gap(10)
-    .py(9)
-    .px(10)
-    .rounded(10)
-    .cursor_pointer()
+    .gap(SPACE.md)
+    .px(SPACE.lg)
+    .py(SPACE.md)
+    .rounded(RADIUS.md)
+    .bg(selected ? c.selected : c.surface)
     .role("list_item")
-    .aria_selected(index === state.selected)
-    .focus((s) => s.bg(t.selected));
-  return index === state.selected ? base.bg(t.selected) : base.hover((s) => s.bg(t.hover));
+    .aria_selected(selected);
+  return interactiveRow(base, c, {
+    radius: RADIUS.md,
+    borderColor: c.borderMuted,
+    hoverBg: selected ? c.selected : c.hover,
+    activeBg: c.selected,
+    focusBg: selected ? c.selected : c.hover,
+  });
 }
 
-function cardBody(t, title, meta) {
+function cardBody(c, title, meta) {
   return v_flex()
     .flex_1()
     .min_w(0)
-    .gap(2)
+    .gap(SPACE.xs)
     .child(
       div()
         .min_w(0)
-        .text_size(13)
+        .text_size(TYPE.rowTitle)
         .font_semibold()
-        .text_color(t.foreground)
+        .text_color(c.fg)
         .truncate()
         .child(title),
     )
-    .child(div().text_size(11).text_color(t.dim).truncate().child(meta));
+    .child(div().text_size(TYPE.meta).text_color(c.muted).truncate().child(meta));
 }
 
-function solveChip(t, state, actions, index, item, kind, target) {
+function solveChip(c, state, actions, index, item, kind, target) {
   const active = isSolveMenuActive(state, target, index);
   const label =
     kind === "pr"
       ? `Triage pull request #${item.number} with agent`
       : `Triage issue #${item.number} with agent`;
-  return h_flex()
-    .id(`list-triage-${kind}-${item.number ?? "x"}-${index}`)
-    .h(24)
-    .w(24)
-    .rounded(6)
-    .items_center()
-    .justify_center()
-    .cursor_pointer()
-    .role("button")
-    .bg(active ? t.selected : t.hover)
-    .hover((s) => s.bg(t.selected))
-    .focus((s) => s.bg(t.selected))
-    .accessibility_label(label)
+  return iconButton(c, {
+    id: `list-triage-${kind}-${item.number ?? "x"}-${index}`,
+    size: CONTROL.sm,
+    label,
+    border: active ? c.accent : c.borderMuted,
+    bg: active ? c.selected : c.surface,
+    child: icon("triage", 13, active ? c.accent : c.muted),
+  })
+    .hover((s) => s.bg(c.hover))
+    .focus((s) => s.bg(c.selected).border_color(c.accent))
     .on_click((event, cx) => {
       cx.stop_propagation();
       toggleSolveFor(actions, target, index, cx);
-    })
-    .child(icon("triage", 13, active ? t.accent : t.dim));
+    });
 }
 
-function cardTrailing(t, state, actions, item, index, idPrefix, label, kind, target) {
+function cardTrailing(c, state, actions, item, index, idPrefix, label, kind, target) {
   return h_flex()
     .flex_none()
     .items_center()
-    .gap(4)
-    .child(previewChip(t, actions, item, index, idPrefix, label))
-    .child(solveChip(t, state, actions, index, item, kind, target));
+    .gap(SPACE.xs)
+    .child(previewChip(c, actions, item, index, idPrefix, label))
+    .child(solveChip(c, state, actions, index, item, kind, target));
 }
 
-function issueCard(t, state, actions, item, index, key, target) {
+function issueCard(c, state, actions, item, index, key, target) {
   const safe = safeItem(item);
-  return cardShell(t, state, key, index)
+  return cardShell(c, state, key, index)
     .accessibility_label(`Issue #${safe.number}: ${safe.title}`)
     .on_click((_event, cx) => actions.open(index, cx))
-    .child(cardBody(t, issueTitle(safe), issueMeta(safe)))
-    .child(cardTrailing(t, state, actions, safe, index, "preview", "Preview issue", "issue", target));
+    .child(cardBody(c, issueTitle(safe), issueMeta(safe)))
+    .child(cardTrailing(c, state, actions, safe, index, "preview", "Preview issue", "issue", target));
 }
 
-function prCard(t, state, actions, item, index, key, target) {
+function prCard(c, state, actions, item, index, key, target) {
   const safe = safeItem(item);
-  return cardShell(t, state, key, index)
+  return cardShell(c, state, key, index)
     .accessibility_label(`Pull request #${safe.number}: ${safe.title}`)
     .on_click((_event, cx) => actions.open(index, cx))
-    .child(cardBody(t, prTitle(safe), prMeta(safe)))
+    .child(cardBody(c, prTitle(safe), prMeta(safe)))
     .child(
-      cardTrailing(t, state, actions, safe, index, "pr-preview", "Preview pull request", "pr", target),
+      cardTrailing(c, state, actions, safe, index, "pr-preview", "Preview pull request", "pr", target),
     );
 }
 
-function rows(t, state, actions, items, isPr) {
+function rows(t, c, state, actions, items, isPr) {
   const seen = new Map();
   const kind = isPr ? "pr" : "issue";
   return v_flex()
     .flex_1()
     .min_h(0)
     .overflow_y_scrollbar()
-    .gap(2)
+    .gap(SPACE.xs)
     .role("list")
     .accessibility_label(isPr ? "Pull requests" : "Issues")
     .children(
@@ -240,8 +239,8 @@ function rows(t, state, actions, items, isPr) {
         const key = uniqueKey(isPr ? "pr" : "issue", item.number, index, seen);
         const target = itemTarget(item, kind, state);
         const card = isPr
-          ? prCard(t, state, actions, item, index, key, target)
-          : issueCard(t, state, actions, item, index, key, target);
+          ? prCard(c, state, actions, item, index, key, target)
+          : issueCard(c, state, actions, item, index, key, target);
         const menu = isSolveMenuActive(state, target, index)
           ? agentMenu(
               t,
@@ -255,37 +254,43 @@ function rows(t, state, actions, items, isPr) {
               },
             )
           : null;
-        return v_flex().gap(4).children(menu ? [card, menu] : [card]);
+        return v_flex().gap(SPACE.xs).children(menu ? [card, menu] : [card]);
       }),
     );
 }
 
-function retry(t, actions) {
-  return h_flex()
-    .items_center()
-    .gap(8)
-    .child(actions.chip("Retry", (_event, cx) => actions.refresh(cx)));
+function retry(c, actions) {
+  return button(c, {
+    id: "flints-list-retry",
+    text: "Retry",
+    ariaLabel: "Retry loading",
+  }).on_click((_event, cx) => actions.refresh(cx));
 }
 
 export function renderList({ theme: t, state, actions }) {
+  const c = tokens(t);
   const tab = state.tab === "prs" ? "prs" : "issues";
   const isPr = tab === "prs";
   const source = isPr ? state.prItems : state.items;
   const items = Array.isArray(source) ? source : [];
   const error = isPr ? state.prError : state.error;
   const loading = isPr ? state.prLoading : state.loading;
-  const nodes = [header(t, state, actions, tab), div().h(1).bg(t.hover)];
+  const nodes = [header(c, state, actions, tab), hDivider(c)];
   const status = solveStatus(t, state, { gh: false, actions });
   if (status) nodes.push(status);
   const hasItems = items.length > 0;
-  if (hasItems) nodes.push(rows(t, state, actions, items, isPr));
+  if (hasItems) nodes.push(rows(t, c, state, actions, items, isPr));
   if (error) {
-    nodes.push(div().text_size(12).text_color(t.foreground).child(text(error)));
-    nodes.push(retry(t, actions));
+    nodes.push(
+      stateMessage(c, text(error), {
+        tone: "error",
+        action: retry(c, actions),
+      }),
+    );
   } else if (loading) {
-    nodes.push(actions.dim(isPr ? "Loading pull requests…" : "Loading issues…"));
+    nodes.push(stateMessage(c, isPr ? "Loading pull requests…" : "Loading issues…"));
   } else if (!hasItems) {
-    nodes.push(actions.dim(isPr ? "No open pull requests." : "No open issues."));
+    nodes.push(stateMessage(c, isPr ? "No open pull requests." : "No open issues."));
   }
   return nodes;
 }

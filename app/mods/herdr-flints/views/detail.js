@@ -3,7 +3,11 @@ import { v_flex, h_flex, TextView, EditorState } from "gpui-base";
 import { icon } from "../lib/github-ui.js";
 import { relativeTime } from "../lib/format.js";
 import { splitMarkdown, proseElement, codeElement, languageFor } from "../lib/markdown.js";
-import { tokens, labelColors, inkOn } from "../lib/theme.js";
+import { tokens, inkOn } from "../lib/theme.js";
+import {
+  RADIUS, SPACE, TYPE, CONTROL, button, card, cardHeader as cardHeaderBase, copyButton,
+  hDivider, labelPill, linkControl, pill, stateMessage,
+} from "../lib/ui.js";
 import { solveButton, solveMenu, solveStatus } from "../features/solve/ui.js";
 import { relatedSection } from "./related.js";
 import { solverReportCard } from "./solver_report.js";
@@ -30,13 +34,13 @@ function loginOf(value) {
 function syntaxFor(t) {
   const c = tokens(t);
   return {
-    keyword: t?.ansi5 ?? c.merged,
-    string: t?.ansi2 ?? c.success,
-    comment: t?.dim ?? c.dim,
-    function: t?.ansi4 ?? c.info,
-    type: t?.ansi3 ?? c.warning,
-    number: t?.ansi1 ?? c.danger,
-    constant: t?.ansi6 ?? c.accent,
+    keyword: c.merged,
+    string: c.success,
+    comment: c.dim,
+    function: c.info,
+    type: c.warning,
+    number: c.danger,
+    constant: c.accent,
   };
 }
 
@@ -58,55 +62,40 @@ export function prepareDetail(t, issue) {
   return { blocks, codeStates };
 }
 
-function copyButton(t, label, value, id) {
-  if (!value) return null;
-  const c = tokens(t);
-  return h_flex()
-    .id(id)
-    .h(20)
-    .px(6)
-    .rounded(4)
-    .items_center()
-    .gap(4)
-    .cursor_pointer()
-    .hover((s) => s.bg(c.hover))
-    .focus((s) => s.bg(c.hover))
-    .role("button")
-    .accessibility_label(label)
-    .on_click((_e, cx) => {
-      if (cx && typeof cx.write_to_clipboard === "function") cx.write_to_clipboard(value);
-    })
-    .child(icon("copy", 11, c.muted));
-}
-
 function codeBlock(t, id, block, state) {
   const c = tokens(t);
   const lineCount = Math.max(1, Number(block.lineCount) || 1);
   const lang = text(block.lang || block.language, "text");
-  const copy = copyButton(t, `Copy ${lang} code block`, text(block.value), `${id}-copy`);
+  const copy = copyButton(c, {
+    id: `${id}-copy`,
+    label: `Copy ${lang} code block`,
+    value: text(block.value),
+  });
   const header = h_flex()
-    .px(10)
-    .pt(6)
-    .gap(6)
+    .h(32)
+    .px(SPACE.lg)
+    .gap(SPACE.sm)
     .items_center()
-    .child(div().text_size(10.5).text_color(c.muted).child(lang))
-    .child(div().text_size(10).text_color(c.dim).child(`${lineCount} line${lineCount === 1 ? "" : "s"}`))
-    .when(lineCount > 14, (el) => el.child(div().text_size(10).text_color(c.dim).child("· capped view, scroll or copy")))
+    .bg(c.subtle)
+    .child(
+      div().text_size(TYPE.meta).font_family("JetBrains Mono").text_color(c.muted).child(lang),
+    )
+    .child(
+      div()
+        .text_size(10.5)
+        .text_color(c.dim)
+        .child(`${lineCount} line${lineCount === 1 ? "" : "s"}`),
+    )
+    .when(lineCount > 14, (el) =>
+      el.child(div().text_size(10.5).text_color(c.dim).child("· capped view, scroll or copy")),
+    )
     .child(div().flex_1())
     .when(Boolean(copy), (el) => el.child(copy));
-  return v_flex().gap(2).child(header).child(codeElement(t, id, block.lang, state, block.lineCount));
-}
-
-function labelPill(t, label) {
-  const item = asObject(label);
-  const { bg, fg } = labelColors(typeof label === "string" ? label : item, t);
-  return h_flex()
-    .h(20)
-    .px(8)
-    .rounded(10)
-    .bg(bg)
-    .items_center()
-    .child(div().text_size(10.5).text_color(fg).child(typeof label === "string" ? label : text(item.name, "label")));
+  return card(c, { bg: c.inset })
+    .id(`${id}-block`)
+    .child(header)
+    .child(hDivider(c))
+    .child(div().p(SPACE.xs).child(codeElement(t, id, block.lang, state, block.lineCount)));
 }
 
 function isOpen(issue) {
@@ -126,62 +115,64 @@ function statusPill(t, issue) {
   const bg = open ? c.success : c.danger;
   const fg = inkOn(bg);
   return h_flex()
-    .h(28)
-    .px(11)
-    .gap(6)
-    .rounded(14)
+    .h(CONTROL.sm)
+    .px(SPACE.lg)
+    .gap(SPACE.sm)
+    .rounded(RADIUS.pill)
     .bg(bg)
     .items_center()
-    .child(div().w(6).h(6).rounded(3).bg(fg))
+    .flex_none()
+    .child(div().w(6).h(6).rounded(RADIUS.pill).bg(fg))
     .child(
       div()
-        .text_size(12.5)
-        .font_medium()
+        .text_size(TYPE.label)
+        .font_semibold()
         .text_color(fg)
         .child(open ? "Open" : closedReasonLabel(issue)),
     );
 }
 
 function header(t, issue, state, actions) {
+  const c = tokens(t);
   const labels = Array.isArray(issue?.labels) ? issue.labels : [];
-  const labelPills = labels.slice(0, 4).map((label) => labelPill(t, label));
+  const labelPills = labels.slice(0, 4).map((label) => labelPill(c, label));
   const titleRow = h_flex()
     .items_start()
-    .gap(8)
+    .gap(SPACE.md)
     .w_full()
     .children([
       h_flex()
         .items_center()
-        .gap(8)
+        .gap(SPACE.md)
         .flex_none()
         .children([
           statusPill(t, issue),
-          div().text_size(13).text_color(t.dim).child(`#${issue?.number ?? "?"}`),
+          div().text_size(TYPE.bodySmall).text_color(c.muted).child(`#${issue?.number ?? "?"}`),
         ]),
       div()
         .id("issue-title")
-        .text_size(22)
+        .text_size(TYPE.title)
         .font_semibold()
-        .line_height(1.25)
-        .text_color(t.foreground)
+        .line_height(TYPE.titleLineHeight)
+        .text_color(c.fg)
         .min_w(0)
         .flex_1()
         .child(text(issue?.title, "")),
     ]);
   const labelSlots = labelPills.length > 0 ? labelPills : [div().flex_1()];
   const actionChildren = [
-    h_flex().items_center().gap(6).flex_wrap().flex_1().min_w(0).children(labelSlots),
+    h_flex().items_center().gap(SPACE.sm).flex_wrap().flex_1().min_w(0).children(labelSlots),
   ];
-  const button = solveButton(t, state, actions, {
+  const solveControl = solveButton(t, state, actions, {
     label: "Solve with agent",
     gh: false,
     icon: "comment-discussion",
   });
-  if (button) actionChildren.push(button);
+  if (solveControl) actionChildren.push(solveControl);
   const actionRow = h_flex()
     .items_center()
     .justify_between()
-    .gap(8)
+    .gap(SPACE.md)
     .w_full()
     .children(actionChildren);
   const rows = [titleRow, actionRow];
@@ -189,52 +180,45 @@ function header(t, issue, state, actions) {
   if (menu) rows.push(menu);
   const status = solveStatus(t, state, { gh: false });
   if (status) rows.push(status);
-  return v_flex().px(16).pt(12).pb(10).gap(8).children(rows);
+  return v_flex().px(SPACE.xl).py(SPACE.lg).gap(SPACE.md).children(rows);
 }
 
 function cardHeader(t, issue, actions) {
+  const c = tokens(t);
   const login = loginOf(issue?.author) || "ghost";
   const when = relativeTime(issue?.createdAt || issue?.updatedAt);
   const url = safeUrl(issue?.url || issue?.html_url);
   const children = [
-    div()
-      .id("author-" + login)
-      .text_size(13)
-      .font_semibold()
-      .text_color(t.foreground)
-      .cursor_pointer()
-      .hover((s) => s.text_color(t.accent))
-      .focus((s) => s.text_color(t.accent))
-      .role("link")
-      .accessibility_label("Open " + login + " on GitHub")
-      .on_click((_e, cx) => {
-        if (actions && typeof actions.openAuthor === "function") actions.openAuthor(login, cx);
-      })
-      .child(login),
-    div().text_size(12.5).text_color(t.dim).child(when ? " opened " + when : " opened"),
+    linkControl(
+      div()
+        .text_size(TYPE.rowTitle)
+        .font_semibold()
+        .text_color(c.fg)
+        .child(login),
+      c,
+      { id: "author-" + login, label: "Open " + login + " on GitHub" },
+    ).on_click((_e, cx) => {
+      if (actions && typeof actions.openAuthor === "function") actions.openAuthor(login, cx);
+    }),
+    div().text_size(TYPE.body).text_color(c.muted).child(when ? " opened " + when : " opened"),
     div().flex_1(),
   ];
   if (url && actions && typeof actions.openUrl === "function") {
     children.push(
-      div()
-        .id("flints-issue-link")
-        .text_size(11)
-        .text_color(t.accent)
-        .cursor_pointer()
-        .hover((s) => s.text_color(t.foreground))
-        .focus((s) => s.text_color(t.foreground))
-        .role("link")
-        .accessibility_label("Open issue on GitHub")
-        .on_click((_e, cx) => actions.openUrl(url, cx))
-        .child("View on GitHub"),
+      linkControl(
+        div().text_size(TYPE.meta).text_color(c.accent).child("View on GitHub"),
+        c,
+        { id: "flints-issue-link", label: "Open issue on GitHub", hoverColor: c.fg },
+      ).on_click((_e, cx) => actions.openUrl(url, cx)),
     );
   }
-  return h_flex().h(42).px(14).gap(6).items_center().bg(t.background).children(children);
+  return cardHeaderBase(c).children(children);
 }
 
 function markdownNodes(t, state, actions) {
+  const c = tokens(t);
   const blocks = Array.isArray(state.blocks) ? state.blocks : [];
-  if (blocks.length === 0) return [actions.dim("Loading issue…")];
+  if (blocks.length === 0) return [stateMessage(c, "Loading issue…")];
   const idPrefix = `flints-issue-${state.issue?.number ?? "unknown"}`;
   const codeStates = Array.isArray(state.codeStates) ? state.codeStates : [];
   let codeIndex = 0;
@@ -251,7 +235,7 @@ function markdownNodes(t, state, actions) {
     }
     return proseElement(t, `${idPrefix}-md-${index}`, text(block?.text));
   });
-  return [v_flex().gap(10).children(nodes)];
+  return [v_flex().gap(SPACE.lg).children(nodes)];
 }
 
 function authorRole(item, subject) {
@@ -279,79 +263,73 @@ function roleBadge(t, role) {
   const c = tokens(t);
   const bg = role === "Author" ? c.accentBg : c.badgeBg;
   const fg = role === "Author" ? c.accent : c.muted;
-  return h_flex()
-    .h(16)
-    .px(5)
-    .rounded(8)
-    .bg(bg)
-    .border_1()
-    .border_color(c.borderMuted)
-    .items_center()
-    .child(div().text_size(9.5).text_color(fg).child(role));
+  return pill({
+    text: role,
+    bg,
+    fg,
+    border: c.borderMuted,
+    height: 18,
+    px: SPACE.sm,
+    size: 9.5,
+  });
 }
 
 function commentHeader(t, issue, comment, index, actions) {
+  const c = tokens(t);
   const login = loginOf(comment?.author);
   const when = relativeTime(comment?.createdAt);
   const key = `${comment?.id ?? "c"}-${index}`;
   const children = [];
   if (login) {
     children.push(
-      div()
-        .id("flints-issue-comment-author-" + key)
-        .text_size(12)
-        .font_semibold()
-        .text_color(t.foreground)
-        .cursor_pointer()
-        .hover((s) => s.text_color(t.accent))
-        .focus((s) => s.text_color(t.accent))
-        .role("link")
-        .accessibility_label("Open " + login + " on GitHub")
-        .on_click((_e, cx) => {
-          if (actions && typeof actions.openAuthor === "function") actions.openAuthor(login, cx);
-        })
-        .child(login),
+      linkControl(
+        div().text_size(TYPE.bodySmall).font_semibold().text_color(c.fg).child(login),
+        c,
+        {
+          id: "flints-issue-comment-author-" + key,
+          label: "Open " + login + " on GitHub",
+        },
+      ).on_click((_e, cx) => {
+        if (actions && typeof actions.openAuthor === "function") actions.openAuthor(login, cx);
+      }),
     );
   }
   const badge = roleBadge(t, authorRole(comment, issue));
   if (badge) children.push(badge);
   children.push(
-    div().text_size(11.5).text_color(t.dim).child(when ? "commented " + when : "commented"),
+    div()
+      .text_size(TYPE.label)
+      .text_color(c.muted)
+      .child(when ? "commented " + when : "commented"),
     div().flex_1(),
   );
   const url = safeUrl(comment?.url || comment?.html_url);
   if (url && actions && typeof actions.openUrl === "function") {
     children.push(
-      div()
-        .id("flints-issue-comment-link-" + key)
-        .text_size(11)
-        .text_color(t.accent)
-        .cursor_pointer()
-        .hover((s) => s.text_color(t.foreground))
-        .focus((s) => s.text_color(t.foreground))
-        .role("link")
-        .accessibility_label("Open comment on GitHub")
-        .on_click((_e, cx) => actions.openUrl(url, cx))
-        .child("View on GitHub"),
+      linkControl(
+        div().text_size(TYPE.meta).text_color(c.accent).child("View on GitHub"),
+        c,
+        {
+          id: "flints-issue-comment-link-" + key,
+          label: "Open comment on GitHub",
+          hoverColor: c.fg,
+        },
+      ).on_click((_e, cx) => actions.openUrl(url, cx)),
     );
   }
-  return h_flex().h(38).px(12).gap(8).items_center().bg(t.background).children(children);
+  return cardHeaderBase(c).children(children);
 }
 
 function commentCard(t, issue, comment, index, actions) {
+  const c = tokens(t);
   const key = `${comment?.id ?? "c"}-${index}`;
-  return v_flex()
+  return card(c)
     .id("flints-issue-comment-" + key)
-    .border_1()
-    .border_color(t.hover)
-    .rounded(8)
-    .bg(t.popover)
-    .overflow_hidden()
     .child(commentHeader(t, issue, comment, index, actions))
-    .child(div().h(1).bg(t.hover))
+    .child(hDivider(c))
     .child(
       div()
-        .p(14)
+        .p(SPACE.lg)
         .child(
           TextView.markdown("flints-issue-comment-md-" + key, text(comment?.body)).selectable(true),
         ),
@@ -359,45 +337,52 @@ function commentCard(t, issue, comment, index, actions) {
 }
 
 function commentsSection(t, state, actions) {
-  const comments = Array.isArray(state.comments) ? state.comments.filter((item) => item && typeof item === "object") : [];
+  const c = tokens(t);
+  const comments = Array.isArray(state.comments)
+    ? state.comments.filter((item) => item && typeof item === "object")
+    : [];
   if (comments.length === 0) return null;
   return v_flex()
     .id("flints-issue-comments")
-    .gap(8)
+    .gap(SPACE.md)
     .child(
       h_flex()
         .items_center()
-        .gap(8)
-        .child(icon("comment-discussion", 14, t.dim))
+        .gap(SPACE.md)
+        .child(icon("comment-discussion", 14, c.muted))
         .child(
           div()
-            .text_size(12)
+            .text_size(TYPE.bodySmall)
             .font_semibold()
-            .text_color(t.foreground)
+            .text_color(c.fg)
             .child(`Comments (${comments.length})`),
         ),
     )
     .child(
       v_flex()
-        .gap(8)
-        .children(comments.map((comment, index) => commentCard(t, state.issue, comment, index, actions))),
+        .gap(SPACE.md)
+        .children(
+          comments.map((comment, index) => commentCard(t, state.issue, comment, index, actions)),
+        ),
     );
 }
 
 function body(t, state, actions) {
+  const c = tokens(t);
   const issue = asObject(state.issue);
-  const card = v_flex()
-    .border_1()
-    .border_color(t.hover)
-    .rounded(8)
-    .bg(t.popover)
+  const cardEl = card(c)
     .child(cardHeader(t, issue, actions))
-    .child(div().h(1).bg(t.hover))
-    .child(v_flex().p(16).gap(10).children(markdownNodes(t, state, actions)));
+    .child(hDivider(c))
+    .child(
+      v_flex()
+        .p(SPACE.lg)
+        .gap(SPACE.lg)
+        .children(markdownNodes(t, state, actions)),
+    );
   const children = [];
   const report = solverReportCard(t, state.report, actions, { gh: false });
   if (report) children.push(report);
-  children.push(card);
+  children.push(cardEl);
   const comments = commentsSection(t, state, actions);
   if (comments) children.push(comments);
   const related = relatedSection(t, state.references, actions, { gh: false });
@@ -406,17 +391,19 @@ function body(t, state, actions) {
     .flex_1()
     .min_h(0)
     .overflow_y_scrollbar()
-    .px(16)
-    .pb(16)
-    .gap(12)
+    .px(SPACE.xl)
+    .pb(SPACE.xl)
+    .gap(SPACE.lg)
     .children(children);
 }
 
 function retry(t, actions) {
-  return h_flex()
-    .items_center()
-    .gap(8)
-    .child(actions.chip("Retry", (_event, cx) => actions.refresh(cx)));
+  const c = tokens(t);
+  return button(c, {
+    id: "flints-detail-retry",
+    text: "Retry",
+    ariaLabel: "Retry loading issue",
+  }).on_click((_event, cx) => actions.refresh(cx));
 }
 
 export function renderDetail({ theme: t, state, actions }) {
@@ -427,12 +414,16 @@ export function renderDetail({ theme: t, state, actions }) {
   }
   const content = [];
   if (state.error) {
-    content.push(div().text_size(12).text_color(c.fg).child(text(state.error)));
-    content.push(retry(t, actions));
+    content.push(
+      stateMessage(c, text(state.error), {
+        tone: "error",
+        action: retry(t, actions),
+      }),
+    );
   } else if (state.loading) {
-    content.push(actions.dim("Loading issue…"));
+    content.push(stateMessage(c, "Loading issue…"));
   } else {
-    content.push(actions.dim("Issue not available."));
+    content.push(stateMessage(c, "Issue not available."));
   }
-  return [root.p(16).gap(8).children(content)];
+  return [root.p(SPACE.xl).gap(SPACE.md).children(content)];
 }

@@ -22,6 +22,8 @@ import {
 import { renderList } from "./views/list.js";
 import { renderDetail, prepareDetail } from "./views/detail.js";
 import { renderPrDetail, preparePrDetail } from "./views/pr_detail.js";
+import { tokens, SPACE, TYPE } from "./lib/theme.js";
+import { stateMessage } from "./lib/ui.js";
 
 const NO_PANE = "Open this panel next to a terminal pane.";
 const MISSING_CWD = "Missing working directory.";
@@ -962,21 +964,22 @@ export default class FlintsPanel extends View {
   }
 
   shell(id) {
-    const t = theme();
+    const c = tokens(theme());
     return v_flex()
       .id(id)
       .track_focus(this.handle)
       .size_full()
-      .bg(t.popover)
+      .bg(c.bg)
       .border_1()
-      .border_color(t.popover)
-      .focus((s) => s.border_color(t.accent))
-      .text_size(12.5)
+      .border_color(c.bg)
+      .focus((s) => s.border_color(c.accent))
+      .text_size(TYPE.body)
       .on_key_down((event, cx) => this.onKey(event, cx));
   }
 
   render(_cx) {
     const t = theme();
+    const c = tokens(t);
     const state = this.state;
     const frame = { theme: t, state, actions: this.actions(t), mode: viewProps().mode };
     if (this.isDetail) {
@@ -984,13 +987,19 @@ export default class FlintsPanel extends View {
       const children = [];
       if (state.error && (state.issue || state.pr)) {
         children.push(
-          div().px(12).py(6).bg(t.hover).text_size(11).text_color(t.blocked)
-            .child(state.stale ? `Stale data: ${state.error}` : state.error),
+          div()
+            .px(SPACE.xl)
+            .pt(SPACE.lg)
+            .child(
+              stateMessage(c, state.stale ? `Stale data: ${state.error}` : state.error, {
+                tone: state.stale ? "warning" : "error",
+              }),
+            ),
         );
       }
       children.push(...(Array.isArray(detail) ? detail : [detail]));
       return this.shell("flints-detail-shell").children(children);
     }
-    return this.shell("flints").p(14).gap(10).children(renderList(frame));
+    return this.shell("flints").p(SPACE.lg).gap(SPACE.lg).children(renderList(frame));
   }
 }

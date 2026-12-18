@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { GH } from "./github.js";
+import { RADIUS } from "./theme.js";
 
 export function icon(name, size = 14, color = GH.fgMuted) {
   return svg(`mods/herdr-flints/icons/${name}.svg`).size(size).text_color(color);
@@ -12,7 +13,7 @@ export function avatar(login, size = 24) {
   return h_flex()
     .w(size)
     .h(size)
-    .rounded(Math.floor(size / 2))
+    .rounded(RADIUS.pill)
     .bg(GH.timelineBadgeBg)
     .border_1()
     .border_color(GH.borderDefault)

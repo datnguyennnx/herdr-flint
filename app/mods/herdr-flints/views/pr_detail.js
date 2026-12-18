@@ -2,8 +2,12 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, EditorState, TextView } from "gpui-base";
 import { relativeTime } from "../lib/format.js";
 import { splitMarkdown, proseElement, codeElement, languageFor } from "../lib/markdown.js";
-import { tokens, labelColors, inkOn } from "../lib/theme.js";
+import { tokens, inkOn, withAlpha } from "../lib/theme.js";
 import { icon } from "../lib/github-ui.js";
+import {
+  RADIUS, SPACE, TYPE, CONTROL, avatarBadge, button, card, cardHeader as cardHeaderBase, copyButton,
+  hDivider, interactiveRow, labelPill, linkControl, pill, segmented, segment, stateMessage,
+} from "../lib/ui.js";
 import { renderCommitsTab } from "./pr_commits.js";
 import { renderFilesTab } from "./pr_files.js";
 import { solveButton, solveMenu, solveStatus } from "../features/solve/ui.js";
@@ -40,13 +44,13 @@ function loginOf(value) {
 function syntaxFor(t) {
   const c = tokens(t);
   return {
-    keyword: t?.ansi5 ?? c.merged,
-    string: t?.ansi2 ?? c.success,
-    comment: t?.dim ?? c.dim,
-    function: t?.ansi4 ?? c.info,
-    type: t?.ansi3 ?? c.warning,
-    number: t?.ansi1 ?? c.danger,
-    constant: t?.ansi6 ?? c.accent,
+    keyword: c.merged,
+    string: c.success,
+    comment: c.dim,
+    function: c.info,
+    type: c.warning,
+    number: c.danger,
+    constant: c.accent,
   };
 }
 
@@ -134,61 +138,40 @@ export function preparePrDetail(t, pr, files) {
   return { bodyBlocks: body.blocks, bodyCodeStates: body.codeStates, timeline };
 }
 
-function copyButton(t, label, value, id) {
-  if (!value) return null;
-  const c = tokens(t);
-  return h_flex()
-    .id(id)
-    .h(20)
-    .px(6)
-    .rounded(4)
-    .items_center()
-    .gap(4)
-    .cursor_pointer()
-    .hover((s) => s.bg(c.hover))
-    .focus((s) => s.bg(c.hover))
-    .role("button")
-    .accessibility_label(label)
-    .on_click((_e, cx) => {
-      if (cx && typeof cx.write_to_clipboard === "function") cx.write_to_clipboard(value);
-    })
-    .child(icon("copy", 11, c.muted));
-}
-
 function codeBlock(t, id, block, state) {
   const c = tokens(t);
   const lineCount = Math.max(1, num(block.lineCount, 1));
   const lang = text(block.lang || block.language, "text");
-  const copy = copyButton(t, `Copy ${lang} code block`, text(block.value), `${id}-copy`);
+  const copy = copyButton(c, {
+    id: `${id}-copy`,
+    label: `Copy ${lang} code block`,
+    value: text(block.value),
+  });
   const header = h_flex()
-    .px(10)
-    .pt(6)
-    .gap(6)
+    .h(32)
+    .px(SPACE.lg)
+    .gap(SPACE.sm)
     .items_center()
-    .child(div().text_size(10.5).text_color(c.muted).child(lang))
-    .child(div().text_size(10).text_color(c.dim).child(`${lineCount} line${lineCount === 1 ? "" : "s"}`))
-    .when(lineCount > 14, (el) => el.child(div().text_size(10).text_color(c.dim).child("· capped view, scroll or copy")))
-    .child(div().flex_1())
-    .when(Boolean(copy), (el) => el.child(copy));
-  return v_flex().gap(2).child(header).child(codeElement(t, id, block.lang, state, block.lineCount));
-}
-
-function labelPill(label, t) {
-  const item = asObject(label);
-  const { bg, fg } = labelColors(typeof label === "string" ? label : item, t);
-  return h_flex()
-    .h(18)
-    .px(7)
-    .rounded(9)
-    .items_center()
-    .bg(bg)
+    .bg(c.subtle)
+    .child(
+      div().text_size(TYPE.meta).font_family("JetBrains Mono").text_color(c.muted).child(lang),
+    )
     .child(
       div()
-        .text_size(10)
-        .font_medium()
-        .text_color(fg)
-        .child(typeof label === "string" ? label : text(item.name, "label")),
-    );
+        .text_size(10.5)
+        .text_color(c.dim)
+        .child(`${lineCount} line${lineCount === 1 ? "" : "s"}`),
+    )
+    .when(lineCount > 14, (el) =>
+      el.child(div().text_size(10.5).text_color(c.dim).child("· capped view, scroll or copy")),
+    )
+    .child(div().flex_1())
+    .when(Boolean(copy), (el) => el.child(copy));
+  return card(c, { bg: c.inset })
+    .id(`${id}-block`)
+    .child(header)
+    .child(hDivider(c))
+    .child(div().p(SPACE.xs).child(codeElement(t, id, block.lang, state, block.lineCount)));
 }
 
 function stateReasonLabel(pr) {
@@ -208,47 +191,46 @@ function statusInfo(pr, t) {
 }
 
 function statusPill(pr, t) {
+  const c = tokens(t);
   const info = statusInfo(pr, t);
   const fg = inkOn(info.bg);
   return h_flex()
-    .h(24)
-    .px(9)
-    .gap(5)
-    .rounded(12)
+    .h(CONTROL.sm)
+    .px(SPACE.lg)
+    .gap(SPACE.sm)
+    .rounded(RADIUS.pill)
     .items_center()
     .flex_none()
     .bg(info.bg)
     .child(icon(info.icon, 12, fg))
-    .child(div().text_size(11.5).font_semibold().text_color(fg).child(info.label));
+    .child(div().text_size(TYPE.label).font_semibold().text_color(fg).child(info.label));
 }
 
 function authorLink(t, login, actions, id, size) {
-  return div()
-    .id(id)
-    .text_size(size || 12.5)
-    .font_semibold()
-    .text_color(t.foreground)
-    .cursor_pointer()
-    .hover((s) => s.text_color(t.accent))
-    .focus((s) => s.text_color(t.accent))
-    .role("link")
-    .accessibility_label("Open " + login + " on GitHub")
-    .on_click((_e, cx) => {
-      if (actions && typeof actions.openAuthor === "function") actions.openAuthor(login, cx);
-    })
-    .child(login);
+  const c = tokens(t);
+  return linkControl(
+    div().text_size(size || TYPE.body).font_semibold().text_color(c.fg).child(login),
+    c,
+    { id, label: "Open " + login + " on GitHub" },
+  ).on_click((_e, cx) => {
+    if (actions && typeof actions.openAuthor === "function") actions.openAuthor(login, cx);
+  });
 }
 
 function branchPill(t, ref) {
   const c = tokens(t);
-  return div()
-    .px(5)
-    .py(0)
-    .rounded(4)
+  return h_flex()
+    .h(20)
+    .px(SPACE.sm)
+    .rounded(RADIUS.sm)
     .bg(c.accentBg)
+    .border_1()
+    .border_color(withAlpha(c.accent, 0.35))
+    .items_center()
+    .flex_none()
     .child(
       div()
-        .text_size(11)
+        .text_size(TYPE.meta)
         .font_family("JetBrains Mono")
         .text_color(c.accent)
         .child(ref),
@@ -259,16 +241,16 @@ function titleRow(pr, t) {
   const c = tokens(t);
   return h_flex()
     .items_start()
-    .gap(8)
+    .gap(SPACE.md)
     .w_full()
     .children([
       statusPill(pr, t),
-      div().text_size(13).text_color(c.muted).child(`#${pr.number ?? "?"}`),
+      div().text_size(TYPE.bodySmall).text_color(c.muted).child(`#${pr.number ?? "?"}`),
       div()
         .id("pr-title")
-        .text_size(19)
+        .text_size(TYPE.title)
         .font_semibold()
-        .line_height(1.25)
+        .line_height(TYPE.titleLineHeight)
         .text_color(c.fg)
         .min_w(0)
         .flex_1()
@@ -295,7 +277,7 @@ function sublineRow(pr, actions, t) {
   const children = [
     authorLink(t, login, actions, "pr-author-" + login, 12),
     div()
-      .text_size(12)
+      .text_size(TYPE.bodySmall)
       .text_color(c.muted)
       .child(" " + mergeWording(pr, count)),
   ];
@@ -303,10 +285,10 @@ function sublineRow(pr, actions, t) {
   const head = text(pr.headRefName);
   if (base) children.push(branchPill(t, base));
   if (head) {
-    children.push(div().text_size(12).text_color(c.muted).child(" from "));
+    children.push(div().text_size(TYPE.bodySmall).text_color(c.muted).child(" from "));
     children.push(branchPill(t, head));
   }
-  return h_flex().items_center().gap(5).flex_wrap().children(children);
+  return h_flex().items_center().gap(SPACE.sm).flex_wrap().children(children);
 }
 
 function checkBucket(token) {
@@ -363,7 +345,7 @@ function checksRow(pr, state, actions, t) {
   const c = tokens(t);
   const counts = { pass: 0, fail: 0, pending: 0, other: 0 };
   for (const item of items) counts[item.bucket] += 1;
-  const parts = [div().text_size(11).text_color(c.muted).child("Checks")];
+  const parts = [div().text_size(TYPE.meta).text_color(c.muted).child("Checks")];
   const specs = [
     ["pass", "passed", c.success],
     ["fail", "failed", c.danger],
@@ -375,45 +357,38 @@ function checksRow(pr, state, actions, t) {
     parts.push(
       h_flex()
         .items_center()
-        .gap(4)
-        .child(div().w(6).h(6).rounded(3).bg(color))
-        .child(div().text_size(11).text_color(color).child(`${counts[key]} ${label}`)),
+        .gap(SPACE.xs)
+        .child(div().w(6).h(6).rounded(RADIUS.pill).bg(color))
+        .child(div().text_size(TYPE.meta).text_color(color).child(`${counts[key]} ${label}`)),
     );
   }
   const notable = items.filter((item) => item.bucket === "fail" || item.bucket === "pending").slice(0, 3);
   for (const item of notable) {
     const color = item.bucket === "fail" ? c.danger : c.warning;
     const clickable = Boolean(item.url) && actions && typeof actions.openUrl === "function";
-    parts.push(
-      div()
-        .text_size(11)
-        .text_color(color)
-        .when(clickable, (el) =>
-          el
-            .cursor_pointer()
-            .hover((s) => s.text_color(c.fg))
-            .focus((s) => s.text_color(c.fg))
-            .role("link")
-            .accessibility_label(`Open check ${item.name} on GitHub`)
-            .on_click((_e, cx) => actions.openUrl(item.url, cx)),
-        )
-        .child(item.name),
-    );
+    let nameEl = div().text_size(TYPE.meta).text_color(color).child(item.name);
+    if (clickable) {
+      nameEl = linkControl(nameEl, c, {
+        label: `Open check ${item.name} on GitHub`,
+        hoverColor: c.fg,
+      }).on_click((_e, cx) => actions.openUrl(item.url, cx));
+    }
+    parts.push(nameEl);
   }
-  return h_flex().items_center().gap(8).flex_wrap().children(parts);
+  return h_flex().items_center().gap(SPACE.md).flex_wrap().children(parts);
 }
 
 function chipBadge(t, label, color) {
   const c = tokens(t);
-  return h_flex()
-    .h(20)
-    .px(7)
-    .rounded(10)
-    .bg(c.badgeBg)
-    .border_1()
-    .border_color(c.borderMuted)
-    .items_center()
-    .child(div().text_size(10.5).font_medium().text_color(color).child(label));
+  return pill({
+    text: label,
+    bg: c.badgeBg,
+    fg: color,
+    border: c.borderMuted,
+    height: 22,
+    px: SPACE.md,
+    size: 10.5,
+  });
 }
 
 function metaRow(pr, state, actions, t) {
@@ -444,22 +419,23 @@ function metaRow(pr, state, actions, t) {
   const checks = checksRow(pr, state, actions, t);
   if (checks) children.push(checks);
   if (children.length === 0) return null;
-  return h_flex().items_center().gap(6).flex_wrap().children(children);
+  return h_flex().items_center().gap(SPACE.sm).flex_wrap().children(children);
 }
 
 function actionRow(t, pr, state, actions) {
+  const c = tokens(t);
   const labels = asArray(pr.labels).slice(0, 4);
-  const labelSlots = labels.length > 0 ? labels.map((label) => labelPill(label, t)) : [div().flex_1()];
+  const labelSlots = labels.length > 0 ? labels.map((label) => labelPill(c, label)) : [div().flex_1()];
   const children = [
-    h_flex().items_center().gap(5).flex_wrap().flex_1().min_w(0).children(labelSlots),
+    h_flex().items_center().gap(SPACE.sm).flex_wrap().flex_1().min_w(0).children(labelSlots),
   ];
-  const button = solveButton(t, state, actions, {
+  const solveControl = solveButton(t, state, actions, {
     label: "Solve with agent",
     gh: false,
     icon: "git-pull-request",
   });
-  if (button) children.push(button);
-  return h_flex().items_center().justify_between().gap(8).w_full().children(children);
+  if (solveControl) children.push(solveControl);
+  return h_flex().items_center().justify_between().gap(SPACE.md).w_full().children(children);
 }
 
 function tabSpecs(pr, state) {
@@ -480,48 +456,43 @@ function tabSpecs(pr, state) {
   ];
 }
 
-function tabButton(spec, active, actions, t) {
-  const c = tokens(t);
+function tabButton(spec, active, actions, c) {
   const color = active ? c.fg : c.muted;
-  let label = div().text_size(12).text_color(color).child(spec.label);
+  let label = div().text_size(TYPE.bodySmall).text_color(color).child(spec.label);
   label = active ? label.font_semibold() : label.hover((s) => s.text_color(c.fg));
   let row = h_flex()
     .items_center()
-    .gap(5)
+    .gap(SPACE.xs)
     .child(icon(spec.icon, 13, color))
     .child(label);
   if (spec.count > 0) {
-    row = row.child(div().text_size(11).text_color(c.muted).child(String(spec.count)));
+    row = row.child(div().text_size(TYPE.meta).text_color(c.muted).child(String(spec.count)));
   }
-  return v_flex()
+  return segment(c, active)
     .id("pr-tab-" + spec.key)
-    .px(8)
-    .pt(6)
-    .cursor_pointer()
-    .gap(5)
-    .role("tab")
-    .aria_selected(active)
     .accessibility_label(spec.label)
-    .focus((s) => s.bg(c.selected))
     .on_click((_e, cx) => actions.setPrTab(spec.key, cx))
-    .child(row)
-    .child(div().h(2).rounded(1).bg(active ? c.tabUnderline : c.bg));
+    .child(row);
 }
 
 function tabsRow(pr, state, actions, t) {
   const c = tokens(t);
   const active = state.prTab || "conversation";
-  const children = tabSpecs(pr, state).map((spec) => tabButton(spec, spec.key === active, actions, t));
-  children.push(div().flex_1());
-  children.push(
-    h_flex()
-      .items_center()
-      .gap(8)
-      .flex_none()
-      .child(div().text_size(11).text_color(c.success).child(`+${num(pr.additions, 0)}`))
-      .child(div().text_size(11).text_color(c.danger).child(`−${num(pr.deletions, 0)}`)),
-  );
-  return h_flex().items_center().gap(2).role("tab_list").children(children);
+  const children = tabSpecs(pr, state).map((spec) => tabButton(spec, spec.key === active, actions, c));
+  return h_flex()
+    .w_full()
+    .items_center()
+    .gap(SPACE.md)
+    .children([
+      segmented(c).children(children),
+      div().flex_1(),
+      h_flex()
+        .items_center()
+        .gap(SPACE.md)
+        .flex_none()
+        .child(div().text_size(TYPE.meta).text_color(c.success).child(`+${num(pr.additions, 0)}`))
+        .child(div().text_size(TYPE.meta).text_color(c.danger).child(`−${num(pr.deletions, 0)}`)),
+    ]);
 }
 
 function headerNode(t, pr, state, actions) {
@@ -535,7 +506,7 @@ function headerNode(t, pr, state, actions) {
   const status = solveStatus(t, state, { gh: false });
   if (status) rows.push(status);
   rows.push(tabsRow(pr, state, actions, t));
-  return v_flex().flex_none().px(16).pt(12).gap(8).bg(c.bg).children(rows);
+  return v_flex().flex_none().px(SPACE.xl).py(SPACE.lg).gap(SPACE.md).bg(c.bg).children(rows);
 }
 
 function markdownNodes(t, blocks, codeStates, idPrefix) {
@@ -549,7 +520,7 @@ function markdownNodes(t, blocks, codeStates, idPrefix) {
     }
     return proseElement(t, `${idPrefix}-md-${index}`, text(block?.text));
   });
-  return v_flex().gap(8).children(nodes);
+  return v_flex().gap(SPACE.lg).children(nodes);
 }
 
 function authorRole(item, pr) {
@@ -577,66 +548,35 @@ function roleBadge(t, role) {
   const c = tokens(t);
   const bg = role === "Author" ? c.accentBg : c.badgeBg;
   const fg = role === "Author" ? c.accent : c.muted;
-  return h_flex()
-    .h(16)
-    .px(5)
-    .rounded(8)
-    .bg(bg)
-    .border_1()
-    .border_color(c.borderMuted)
-    .items_center()
-    .child(div().text_size(9.5).text_color(fg).child(role));
+  return pill({
+    text: role,
+    bg,
+    fg,
+    border: c.borderMuted,
+    height: 18,
+    px: SPACE.sm,
+    size: 9.5,
+  });
 }
 
 function avatarFor(t, login, size = 22) {
-  const c = tokens(t);
-  const name = text(login, "ghost") || "ghost";
-  const initial = (name.trim()[0] || "?").toUpperCase();
-  return h_flex()
-    .w(size)
-    .h(size)
-    .rounded(Math.floor(size / 2))
-    .bg(c.badgeBg)
-    .border_1()
-    .border_color(c.borderMuted)
-    .items_center()
-    .justify_center()
-    .flex_none()
-    .child(
-      div()
-        .text_size(Math.max(10, Math.round(size * 0.42)))
-        .font_semibold()
-        .text_color(c.muted)
-        .child(initial),
-    );
+  return avatarBadge(tokens(t), login, size);
 }
 
 function linkChip(t, label, url, actions, id) {
   const valid = safeUrl(url);
   if (!valid || !actions || typeof actions.openUrl !== "function") return null;
   const c = tokens(t);
-  return div()
-    .id(id)
-    .text_size(11)
-    .text_color(c.accent)
-    .cursor_pointer()
-    .hover((s) => s.text_color(c.fg))
-    .focus((s) => s.text_color(c.fg))
-    .role("link")
-    .accessibility_label(label)
-    .on_click((_e, cx) => actions.openUrl(valid, cx))
-    .child("View on GitHub");
+  return linkControl(
+    div().text_size(TYPE.meta).text_color(c.accent).child("View on GitHub"),
+    c,
+    { id, label, hoverColor: c.fg },
+  ).on_click((_e, cx) => actions.openUrl(valid, cx));
 }
 
 function cardShell(t, children) {
   const c = tokens(t);
-  return v_flex()
-    .border_1()
-    .border_color(c.borderMuted)
-    .rounded(6)
-    .bg(c.bg)
-    .overflow_hidden()
-    .children(children);
+  return card(c).children(children);
 }
 
 function cardHeader(t, pr, actions, item, verb, when, idPrefix) {
@@ -646,7 +586,7 @@ function cardHeader(t, pr, actions, item, verb, when, idPrefix) {
   const children = [
     avatarFor(t, login, 22),
     authorLink(t, login, actions, idPrefix + "-author", 12),
-    div().text_size(11.5).text_color(c.muted).child(action),
+    div().text_size(TYPE.label).text_color(c.muted).child(action),
   ];
   const badge = roleBadge(t, authorRole(item, pr));
   if (badge) children.push(badge);
@@ -659,7 +599,7 @@ function cardHeader(t, pr, actions, item, verb, when, idPrefix) {
     idPrefix + "-link",
   );
   if (link) children.push(link);
-  return h_flex().h(38).px(12).gap(8).items_center().bg(c.subtle).children(children);
+  return cardHeaderBase(c).children(children);
 }
 
 function descriptionCard(t, pr, state, actions) {
@@ -672,9 +612,10 @@ function descriptionCard(t, pr, state, actions) {
   const headerRow = cardHeader(t, pr, actions, pr, "opened", when, idPrefix);
   const body =
     blocks.length === 0
-      ? div().text_size(12).text_color(c.muted).child("(no description)")
+      ? div().text_size(TYPE.bodySmall).text_color(c.muted).child("(no description)")
       : markdownNodes(t, blocks, codeStates, idPrefix);
-  return cardShell(t, [headerRow, div().h(1).bg(c.borderMuted), v_flex().p(14).gap(8).child(body)]);
+  return card(c)
+    .children([headerRow, hDivider(c), v_flex().p(SPACE.lg).gap(SPACE.md).child(body)]);
 }
 
 function reviewVerb(review) {
@@ -701,11 +642,11 @@ function timelineCard(t, pr, actions, entry, index) {
   const parts = [cardHeader(t, pr, actions, item, verb, when, idPrefix)];
   const blocks = asArray(entry?.blocks);
   if (blocks.length > 0) {
-    parts.push(div().h(1).bg(c.borderMuted));
+    parts.push(hDivider(c));
     parts.push(
       v_flex()
-        .p(14)
-        .gap(8)
+        .p(SPACE.lg)
+        .gap(SPACE.md)
         .child(markdownNodes(t, blocks, asArray(entry?.codeStates), idPrefix)),
     );
   }
@@ -717,7 +658,7 @@ function marker(t, iconName, color) {
   return h_flex()
     .w(24)
     .h(24)
-    .rounded(12)
+    .rounded(RADIUS.pill)
     .bg(c.badgeBg)
     .border_1()
     .border_color(c.borderMuted)
@@ -768,7 +709,7 @@ function commitEvent(t, state, actions, commit, index) {
   const url = commitUrl(item, state);
   const clickable = Boolean(url) && actions && typeof actions.openUrl === "function";
   let headline = div()
-    .text_size(12)
+    .text_size(TYPE.bodySmall)
     .text_color(c.fg)
     .min_w(0)
     .flex_1()
@@ -779,30 +720,30 @@ function commitEvent(t, state, actions, commit, index) {
   if (shortOid) {
     content.push(
       div()
-        .text_size(11)
+        .text_size(TYPE.meta)
         .font_family("JetBrains Mono")
         .text_color(c.muted)
         .flex_none()
         .child(shortOid),
     );
   }
-  if (author) content.unshift(div().text_size(11.5).text_color(c.muted).flex_none().child(author));
+  if (author) {
+    content.unshift(div().text_size(TYPE.label).text_color(c.muted).flex_none().child(author));
+  }
   let row = h_flex()
     .items_start()
-    .gap(8)
+    .gap(SPACE.md)
     .w_full()
+    .px(SPACE.sm)
+    .py(SPACE.xs)
     .child(marker(t, "git-commit", c.muted))
-    .child(h_flex().flex_1().min_w(0).items_center().gap(8).py(4).children(content));
+    .child(h_flex().flex_1().min_w(0).items_center().gap(SPACE.md).py(SPACE.xs).children(content));
   if (clickable) {
-    row = row
-      .id(`pr-tl-commit-${shortOid || "commit"}-${index}`)
-      .rounded(6)
-      .cursor_pointer()
-      .hover((s) => s.bg(c.subtle))
-      .focus((s) => s.bg(c.subtle))
-      .role("link")
-      .accessibility_label("Open commit " + (shortOid || "unknown") + " on GitHub")
-      .on_click((_e, cx) => actions.openUrl(url, cx));
+    row = interactiveRow(row, c, {
+      id: `pr-tl-commit-${shortOid || "commit"}-${index}`,
+      role: "link",
+      label: "Open commit " + (shortOid || "unknown") + " on GitHub",
+    }).on_click((_e, cx) => actions.openUrl(url, cx));
   }
   return row;
 }
@@ -826,7 +767,7 @@ function reviewEvent(t, pr, actions, entry, index) {
   const idPrefix = `flints-pr-${pr.number ?? "unknown"}-review-${index}`;
   const children = [
     authorLink(t, login, actions, idPrefix + "-author", 12),
-    div().text_size(12).text_color(c.muted).child(action),
+    div().text_size(TYPE.bodySmall).text_color(c.muted).child(action),
   ];
   const badge = roleBadge(t, authorRole(item, pr));
   if (badge) children.push(badge);
@@ -834,9 +775,18 @@ function reviewEvent(t, pr, actions, entry, index) {
   if (link) children.push(link);
   return h_flex()
     .items_start()
-    .gap(8)
+    .gap(SPACE.md)
     .child(marker(t, iconName, iconColor))
-    .child(h_flex().flex_1().min_w(0).items_center().gap(8).flex_wrap().py(4).children(children));
+    .child(
+      h_flex()
+        .flex_1()
+        .min_w(0)
+        .items_center()
+        .gap(SPACE.md)
+        .flex_wrap()
+        .py(SPACE.xs)
+        .children(children),
+    );
 }
 
 function timelineEvent(t, pr, state, actions, entry, index) {
@@ -911,29 +861,25 @@ function reviewThreadsSection(t, pr, state, actions) {
   const shown = threads.slice(0, 40);
   const header = h_flex()
     .items_center()
-    .gap(8)
+    .gap(SPACE.md)
     .child(icon("comment-discussion", 14, c.muted))
     .child(
       div()
-        .text_size(12)
+        .text_size(TYPE.bodySmall)
         .font_semibold()
         .text_color(c.fg)
         .child(`Review threads (${threads.length})`),
     )
     .child(
-      h_flex()
-        .h(18)
-        .px(6)
-        .rounded(9)
-        .bg(unresolved > 0 ? c.danger : c.success)
-        .items_center()
-        .child(
-          div()
-            .text_size(9.5)
-            .font_semibold()
-            .text_color(inkOn(unresolved > 0 ? c.danger : c.success))
-            .child(unresolved > 0 ? `${unresolved} unresolved` : "all resolved"),
-        ),
+      pill({
+        text: unresolved > 0 ? `${unresolved} unresolved` : "all resolved",
+        bg: unresolved > 0 ? c.danger : c.success,
+        fg: inkOn(unresolved > 0 ? c.danger : c.success),
+        height: 20,
+        px: SPACE.md,
+        size: 9.5,
+        weight: "semibold",
+      }),
     );
   const cards = shown.map((raw, index) => {
     const thread = asObject(raw);
@@ -947,7 +893,7 @@ function reviewThreadsSection(t, pr, state, actions) {
     const idPrefix = `flints-pr-${pr.number ?? "unknown"}-thread-${index}`;
     const headChildren = [
       div()
-        .text_size(11)
+        .text_size(TYPE.meta)
         .font_family("JetBrains Mono")
         .text_color(c.muted)
         .flex_1()
@@ -958,8 +904,8 @@ function reviewThreadsSection(t, pr, state, actions) {
     headChildren.push(chipBadge(t, resolved ? "Resolved" : "Unresolved", resolved ? c.success : c.danger));
     if (outdated) headChildren.push(chipBadge(t, "Outdated", c.warning));
     const parts = [
-      h_flex().px(12).py(8).gap(6).items_center().bg(c.subtle).children(headChildren),
-      div().h(1).bg(c.borderMuted),
+      cardHeaderBase(c).children(headChildren),
+      hDivider(c),
     ];
     const list = comments.length
       ? comments.slice(0, 10)
@@ -968,7 +914,9 @@ function reviewThreadsSection(t, pr, state, actions) {
         : [];
     if (list.length === 0) {
       parts.push(
-        v_flex().p(10).child(div().text_size(11.5).text_color(c.muted).child("No comments in this thread.")),
+        v_flex()
+          .p(SPACE.lg)
+          .child(stateMessage(c, "No comments in this thread.")),
       );
     }
     list.forEach((rawComment, commentIndex) => {
@@ -978,7 +926,7 @@ function reviewThreadsSection(t, pr, state, actions) {
       const ckey = `${comment.id ?? "c"}-${commentIndex}`;
       const rowChildren = [
         authorLink(t, login, actions, `${idPrefix}-c-${ckey}-author`, 11.5),
-        div().text_size(11).text_color(c.muted).child(when ? "commented " + when : "commented"),
+        div().text_size(TYPE.meta).text_color(c.muted).child(when ? "commented " + when : "commented"),
       ];
       const badge = roleBadge(t, authorRole(comment, pr));
       if (badge) rowChildren.push(badge);
@@ -994,21 +942,21 @@ function reviewThreadsSection(t, pr, state, actions) {
       const bodyText = text(comment.body);
       parts.push(
         v_flex()
-          .p(12)
-          .gap(6)
-          .child(h_flex().items_center().gap(6).flex_wrap().children(rowChildren))
+          .p(SPACE.lg)
+          .gap(SPACE.sm)
+          .child(h_flex().items_center().gap(SPACE.sm).flex_wrap().children(rowChildren))
           .when(Boolean(bodyText), (el) =>
             el.child(TextView.markdown(`${idPrefix}-c-${ckey}-md`, bodyText).selectable(true)),
           ),
       );
-      if (commentIndex < list.length - 1) parts.push(div().h(1).bg(c.borderMuted));
+      if (commentIndex < list.length - 1) parts.push(hDivider(c));
     });
     if (comments.length > 10) {
       parts.push(
         div()
-          .px(12)
-          .py(6)
-          .text_size(10.5)
+          .px(SPACE.lg)
+          .py(SPACE.sm)
+          .text_size(TYPE.meta)
           .text_color(c.muted)
           .child(`Showing first 10 of ${comments.length} comments — open on GitHub for the rest.`),
       );
@@ -1019,12 +967,12 @@ function reviewThreadsSection(t, pr, state, actions) {
   if (threads.length > shown.length) {
     children.push(
       div()
-        .text_size(11)
+        .text_size(TYPE.meta)
         .text_color(c.muted)
         .child(`Showing first ${shown.length} of ${threads.length} threads — open on GitHub for the rest.`),
     );
   }
-  return v_flex().id("flints-pr-threads").gap(8).children(children);
+  return v_flex().id("flints-pr-threads").gap(SPACE.md).children(children);
 }
 
 function conversationTab(t, pr, state, actions) {
@@ -1047,9 +995,9 @@ function conversationTab(t, pr, state, actions) {
     .flex_1()
     .min_h(0)
     .overflow_y_scrollbar()
-    .px(16)
-    .py(14)
-    .gap(10)
+    .px(SPACE.xl)
+    .py(SPACE.lg)
+    .gap(SPACE.lg)
     .role("region")
     .accessibility_label("Conversation")
     .children(children);
@@ -1057,22 +1005,11 @@ function conversationTab(t, pr, state, actions) {
 
 function retryButton(t, actions) {
   const c = tokens(t);
-  return div()
-    .px(10)
-    .py(4)
-    .rounded(6)
-    .bg(c.subtle)
-    .border_1()
-    .border_color(c.borderMuted)
-    .text_size(12)
-    .font_medium()
-    .text_color(c.fg)
-    .cursor_pointer()
-    .hover((s) => s.bg(c.hover))
-    .focus((s) => s.bg(c.hover))
-    .role("button")
-    .on_click((_e, cx) => actions.refresh(cx))
-    .child("Retry");
+  return button(c, {
+    id: "flints-pr-retry",
+    text: "Retry",
+    ariaLabel: "Retry loading pull request",
+  }).on_click((_e, cx) => actions.refresh(cx));
 }
 
 export function renderPrDetail({ theme: t, state, actions }) {
@@ -1081,24 +1018,18 @@ export function renderPrDetail({ theme: t, state, actions }) {
   if (!state.pr) {
     if (state.error) {
       return [
-        root.p(16).gap(8).children([
-          div().text_size(12).text_color(c.fg).child(text(state.error)),
-          retryButton(t, actions),
+        root.p(SPACE.xl).gap(SPACE.md).children([
+          stateMessage(c, text(state.error), {
+            tone: "error",
+            action: retryButton(t, actions),
+          }),
         ]),
       ];
     }
     if (state.loading) {
-      return [
-        root
-          .p(16)
-          .child(div().text_size(12).text_color(c.muted).child("Loading pull request…")),
-      ];
+      return [root.p(SPACE.xl).children([stateMessage(c, "Loading pull request…")])];
     }
-    return [
-      root
-        .p(16)
-        .child(div().text_size(12).text_color(c.muted).child("Pull request not available.")),
-    ];
+    return [root.p(SPACE.xl).children([stateMessage(c, "Pull request not available.")])];
   }
   const pr = state.pr;
   const tab = state.prTab || "conversation";
@@ -1107,6 +1038,6 @@ export function renderPrDetail({ theme: t, state, actions }) {
   else if (tab === "files") content = renderFilesTab({ theme: t, state, actions });
   else content = conversationTab(t, pr, state, actions);
   return [
-    root.children([headerNode(t, pr, state, actions), div().h(1).bg(c.borderMuted), content]),
+    root.children([headerNode(t, pr, state, actions), hDivider(c), content]),
   ];
 }

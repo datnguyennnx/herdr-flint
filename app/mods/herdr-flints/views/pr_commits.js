@@ -3,6 +3,9 @@ import { v_flex, h_flex } from "gpui-base";
 import { tokens } from "../lib/theme.js";
 import { icon } from "../lib/github-ui.js";
 import { relativeTime } from "../lib/format.js";
+import {
+  RADIUS, SPACE, TYPE, card, hDivider, interactiveRow, stateMessage,
+} from "../lib/ui.js";
 
 function asObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -80,10 +83,10 @@ function commitRow(theme, actions, commit, state, index) {
   const middle = v_flex()
     .flex_1()
     .min_w(0)
-    .gap(3)
+    .gap(SPACE.xs)
     .child(
       div()
-        .text_size(12.5)
+        .text_size(TYPE.body)
         .font_semibold()
         .text_color(c.fg)
         .line_height(1.35)
@@ -94,11 +97,11 @@ function commitRow(theme, actions, commit, state, index) {
     .child(
       h_flex()
         .items_center()
-        .gap(3)
-        .child(div().text_size(11.5).text_color(c.muted).child(login))
+        .gap(SPACE.xs)
+        .child(div().text_size(TYPE.meta).text_color(c.muted).child(login))
         .child(
           div()
-            .text_size(11.5)
+            .text_size(TYPE.meta)
             .text_color(c.muted)
             .child(when ? ` committed ${when}` : " committed"),
         ),
@@ -107,14 +110,14 @@ function commitRow(theme, actions, commit, state, index) {
   let row = h_flex()
     .w_full()
     .items_center()
-    .gap(10)
-    .px(14)
-    .py(9)
+    .gap(SPACE.md)
+    .px(SPACE.lg)
+    .py(SPACE.md)
     .child(
       h_flex()
         .w(24)
         .h(24)
-        .rounded(12)
+        .rounded(RADIUS.pill)
         .bg(c.badgeBg)
         .border_1()
         .border_color(c.borderMuted)
@@ -126,7 +129,7 @@ function commitRow(theme, actions, commit, state, index) {
     .child(middle)
     .child(
       div()
-        .text_size(11)
+        .text_size(TYPE.meta)
         .font_family("JetBrains Mono")
         .text_color(c.dim)
         .flex_none()
@@ -134,18 +137,15 @@ function commitRow(theme, actions, commit, state, index) {
     );
 
   if (clickable) {
-    row = row
-      .id(`pr-commit-${shortOid || "commit"}-${index}`)
-      .cursor_pointer()
-      .hover((s) => s.bg(c.subtle))
-      .focus((s) => s.bg(c.subtle))
-      .role("link")
-      .accessibility_label("Open commit " + (shortOid || "unknown") + " on GitHub")
-      .on_click((_e, cx) => actions.openUrl(url, cx));
+    row = interactiveRow(row, c, {
+      id: `pr-commit-${shortOid || "commit"}-${index}`,
+      role: "link",
+      label: "Open commit " + (shortOid || "unknown") + " on GitHub",
+    }).on_click((_e, cx) => actions.openUrl(url, cx));
   }
 
   const parts = [row];
-  if (index > 0) parts.unshift(div().h(1).bg(c.borderMuted));
+  if (index > 0) parts.unshift(hDivider(c));
   return parts;
 }
 
@@ -157,14 +157,14 @@ export function renderCommitsTab({ theme, state, actions }) {
     .flex_1()
     .min_h(0)
     .overflow_y_scrollbar()
-    .px(16)
-    .py(14)
-    .gap(10)
+    .px(SPACE.xl)
+    .py(SPACE.lg)
+    .gap(SPACE.lg)
     .role("region")
     .accessibility_label("Commits");
 
   if (commits.length === 0) {
-    return root.child(div().text_size(12.5).text_color(c.muted).child("No commits."));
+    return root.child(stateMessage(c, "No commits."));
   }
 
   const rows = [];
@@ -172,13 +172,5 @@ export function renderCommitsTab({ theme, state, actions }) {
     rows.push(...commitRow(theme, actions, commit, state, index));
   });
 
-  return root.child(
-    v_flex()
-      .border_1()
-      .border_color(c.borderMuted)
-      .rounded(6)
-      .bg(c.bg)
-      .overflow_hidden()
-      .children(rows),
-  );
+  return root.child(card(c).children(rows));
 }

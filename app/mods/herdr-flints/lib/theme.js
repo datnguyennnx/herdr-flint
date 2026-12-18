@@ -1,5 +1,20 @@
 const HEX = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
+export const RADIUS = Object.freeze({ xs: 4, sm: 6, md: 8, lg: 11, pill: 999 });
+export const SPACE = Object.freeze({ xxs: 2, xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24 });
+export const TYPE = Object.freeze({
+  title: 20,
+  rowTitle: 13,
+  body: 12.5,
+  bodySmall: 12,
+  meta: 11,
+  label: 11.5,
+  mono: 11,
+  titleLineHeight: 1.25,
+  bodyLineHeight: 1.5,
+});
+export const CONTROL = Object.freeze({ sm: 24, md: 28, header: 38, menuMaxH: 240 });
+
 function clamp(value, lo, hi) {
   return Math.min(hi, Math.max(lo, value));
 }
@@ -92,6 +107,22 @@ export function withAlpha(value, alpha) {
   return `${hex}${a}`;
 }
 
+function ensureContrastOn(value, backgrounds, min, fallback) {
+  const fg = normalizeHex(value, fallback);
+  const bgs = backgrounds.map((bg) => normalizeHex(bg, "#121212"));
+  if (bgs.every((bg) => contrast(fg, bg) >= min)) return fg;
+  const target =
+    Math.min(...bgs.map((bg) => contrast("#000000", bg))) >=
+    Math.min(...bgs.map((bg) => contrast("#ffffff", bg)))
+      ? "#000000"
+      : "#ffffff";
+  for (let step = 1; step <= 10; step += 1) {
+    const next = mix(fg, target, step / 10);
+    if (bgs.every((bg) => contrast(next, bg) >= min)) return next;
+  }
+  return target;
+}
+
 export function isLightTheme(theme) {
   const t = asObject(theme);
   const bg = normalizeHex(t.background ?? t.canvas ?? t.popover, "#121212");
@@ -103,24 +134,51 @@ export function tokens(theme) {
   const light = isLightTheme(t);
   const bg = normalizeHex(t.canvas ?? t.background, light ? "#f6f8fa" : "#121417");
   const surface = normalizeHex(t.popover ?? t.surface, bg);
+  const opaque = surface;
   const subtle = normalizeHex(t.surface ?? t.background, surface);
   const inset = normalizeHex(t.background ?? t.canvas, bg);
-  const raised = normalizeHex(t.raised ?? t.surface, surface);
+  const raised = normalizeHex(t.raised ?? t.popover ?? t.surface, surface);
   const hover = normalizeHex(t.hover ?? t.selected, raised);
   const selected = normalizeHex(t.selected ?? t.hover, hover);
   const border = normalizeHex(t.border, light ? "#b6bcc4" : "#3a4048");
-  const borderMuted = normalizeHex(t.hover ?? t.border, border);
-  const fg = ensureContrast(t.foreground ?? t.terminal_foreground, bg, 4.5);
-  const muted = ensureContrast(t.muted ?? t.dim ?? t.foreground, bg, 3.5);
-  const dim = ensureContrast(t.dim ?? t.muted ?? t.foreground, bg, 3);
+  const borderMuted = withAlpha(border, light ? 0.55 : 0.65);
+  const textSurfaces = [bg, surface];
+  const fg = ensureContrastOn(
+    t.foreground ?? t.terminal_foreground,
+    textSurfaces,
+    4.5,
+    light ? "#1f2328" : "#e6edf3",
+  );
+  const muted = ensureContrastOn(t.muted ?? t.dim ?? t.foreground, textSurfaces, 3.5, fg);
+  const dim = ensureContrastOn(t.dim ?? t.muted ?? t.foreground, textSurfaces, 3, muted);
 
-  const accent = ensureContrast(t.accent ?? t.ansi4 ?? t.solid, bg, 4.5);
-  const success = ensureContrast(t.ansi2 ?? t.done ?? t.solid, bg, 4.5);
-  const danger = ensureContrast(t.ansi1 ?? t.blocked, bg, 4.5);
-  const warning = ensureContrast(t.ansi3 ?? t.working, bg, 4.5);
-  const info = ensureContrast(t.ansi4 ?? t.accent, bg, 4.5);
-  const merged = ensureContrast(t.ansi5 ?? t.unknown ?? t.accent, bg, 4.5);
-  const neutral = ensureContrast(t.idle ?? t.muted, bg, 3.5);
+  const accent = ensureContrastOn(
+    t.accent ?? t.ansi4 ?? t.solid,
+    textSurfaces,
+    4.5,
+    light ? "#0969da" : "#58a6ff",
+  );
+  const success = ensureContrastOn(
+    t.ansi2 ?? t.done ?? t.solid,
+    textSurfaces,
+    4.5,
+    light ? "#1a7f37" : "#3fb950",
+  );
+  const danger = ensureContrastOn(
+    t.ansi1 ?? t.blocked,
+    textSurfaces,
+    4.5,
+    light ? "#cf222e" : "#f85149",
+  );
+  const warning = ensureContrastOn(
+    t.ansi3 ?? t.working,
+    textSurfaces,
+    4.5,
+    light ? "#9a6700" : "#d29922",
+  );
+  const info = ensureContrastOn(t.ansi4 ?? t.accent, textSurfaces, 4.5, accent);
+  const merged = ensureContrastOn(t.ansi5 ?? t.unknown ?? t.accent, textSurfaces, 4.5, accent);
+  const neutral = ensureContrastOn(t.idle ?? t.muted, textSurfaces, 3.5, muted);
 
   const result = {
     __themeTokens: true,
@@ -128,6 +186,7 @@ export function tokens(theme) {
     bg,
     canvas: bg,
     surface,
+    opaque,
     subtle,
     inset,
     raised,
@@ -139,7 +198,7 @@ export function tokens(theme) {
     muted,
     dim,
     accent,
-    accentBg: withAlpha(t.accent ?? info, light ? 0.14 : 0.18),
+    accentBg: withAlpha(accent, light ? 0.14 : 0.18),
     onAccent: inkOn(accent),
     success,
     danger,
@@ -147,6 +206,10 @@ export function tokens(theme) {
     info,
     merged,
     neutral,
+    dangerBg: withAlpha(danger, light ? 0.1 : 0.16),
+    warningBg: withAlpha(warning, light ? 0.12 : 0.16),
+    successBg: withAlpha(success, light ? 0.12 : 0.16),
+    infoBg: withAlpha(info, light ? 0.1 : 0.14),
     badgeBg: raised,
     tabUnderline: accent,
     additionBg: withAlpha(success, light ? 0.18 : 0.16),
@@ -154,7 +217,7 @@ export function tokens(theme) {
     additionNumBg: withAlpha(success, light ? 0.3 : 0.34),
     deletionNumBg: withAlpha(danger, light ? 0.28 : 0.32),
     hunkBg: withAlpha(info, light ? 0.12 : 0.14),
-    hunkText: ensureContrast(t.ansi4 ?? t.accent ?? info, bg, 4.5),
+    hunkText: info,
     wordAddBg: withAlpha(success, 0.42),
     wordDelBg: withAlpha(danger, 0.42),
   };

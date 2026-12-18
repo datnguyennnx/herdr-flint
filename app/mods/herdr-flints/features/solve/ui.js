@@ -2,6 +2,8 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { GH } from "../../lib/github.js";
 import { icon } from "../../lib/github-ui.js";
+import { tokens, withAlpha, RADIUS, SPACE, TYPE, CONTROL } from "../../lib/theme.js";
+import { stateMessage } from "../../lib/ui.js";
 import { classifySolveResult, classifySolveStatus, SOLVE_STATUS } from "./client.js";
 
 const MOD_ICON_PREFIX = "mods/herdr-flints/";
@@ -78,29 +80,41 @@ function canSolve(actions) {
 }
 
 function palette(t, gh) {
-  return gh
-    ? {
-        bg: GH.canvasSubtle,
-        border: GH.borderDefault,
-        fg: GH.fgDefault,
-        muted: GH.fgMuted,
-        danger: GH.dangerFg,
-        accent: GH.accentFg,
-        warning: GH.attentionFg,
-        success: GH.successFg,
-        hoverBg: GH.timelineBadgeBg,
-      }
-    : {
-        bg: t.popover,
-        border: t.hover,
-        fg: t.foreground,
-        muted: t.dim,
-        danger: t.blocked,
-        accent: t.accent,
-        warning: t.working || t.blocked,
-        success: t.done || t.accent,
-        hoverBg: t.hover,
-      };
+  if (gh) {
+    return {
+      bg: GH.canvasSubtle,
+      raised: GH.timelineBadgeBg,
+      inset: GH.canvasSubtle,
+      border: GH.borderDefault,
+      fg: GH.fgDefault,
+      muted: GH.fgMuted,
+      danger: GH.dangerFg,
+      accent: GH.accentFg,
+      warning: GH.attentionFg,
+      success: GH.successFg,
+      hoverBg: GH.timelineBadgeBg,
+      activeBg: GH.accentMutedBg,
+      accentBg: GH.accentMutedBg,
+      dangerBg: GH.deletionBg,
+    };
+  }
+  const c = tokens(t);
+  return {
+    bg: c.surface,
+    raised: c.raised,
+    inset: c.inset,
+    border: c.borderMuted,
+    fg: c.fg,
+    muted: c.muted,
+    danger: c.danger,
+    accent: c.accent,
+    warning: c.warning,
+    success: c.success,
+    hoverBg: c.hover,
+    activeBg: c.selected,
+    accentBg: c.accentBg,
+    dangerBg: c.dangerBg,
+  };
 }
 
 export function solveButton(t, state, actions, opts = {}) {
@@ -110,26 +124,32 @@ export function solveButton(t, state, actions, opts = {}) {
   const busy = Boolean(state && state.solveBusy);
   return h_flex()
     .id("flints-solve")
-    .h(26)
-    .px(10)
-    .gap(6)
-    .rounded(6)
+    .h(CONTROL.md)
+    .px(SPACE.lg)
+    .gap(SPACE.sm)
+    .rounded(RADIUS.sm)
     .border_1()
     .border_color(colors.border)
     .bg(colors.bg)
     .items_center()
+    .justify_center()
     .cursor_pointer()
     .flex_none()
-    .hover((s) => s.text_color(colors.accent))
+    .role("button")
     .accessibility_label(label)
+    .disabled(busy)
+    .opacity(busy ? 0.5 : 1)
+    .hover((s) => s.bg(colors.hoverBg).border_color(colors.accent))
+    .active((s) => s.bg(colors.activeBg))
+    .focus((s) => s.bg(colors.hoverBg).border_color(colors.accent))
     .on_click((_e, cx) => {
       if (!busy) actions.openSolveMenu(cx);
     })
     .children([
       icon(opts.icon || "comment-discussion", 13, colors.muted),
       div()
-        .text_size(11.5)
-        .font_semibold()
+        .text_size(TYPE.label)
+        .font_medium()
         .text_color(colors.fg)
         .child(busy ? "Sending…" : label),
       icon("chevron-down", 12, colors.muted),
@@ -139,22 +159,27 @@ export function solveButton(t, state, actions, opts = {}) {
 function rescanButton(colors, label, onRescan, busy, id = "flints-solve-rescan") {
   return h_flex()
     .id(id)
-    .h(22)
-    .px(7)
-    .gap(4)
-    .rounded(5)
+    .h(CONTROL.sm)
+    .px(SPACE.md)
+    .gap(SPACE.xs)
+    .rounded(RADIUS.sm)
     .border_1()
     .border_color(colors.border)
+    .bg(colors.raised)
     .items_center()
+    .justify_center()
     .cursor_pointer()
     .role("button")
-    .hover((s) => s.bg(colors.hoverBg))
-    .focus((s) => s.bg(colors.hoverBg))
     .accessibility_label(label)
+    .disabled(Boolean(busy))
+    .opacity(busy ? 0.5 : 1)
+    .hover((s) => s.bg(colors.hoverBg))
+    .active((s) => s.bg(colors.activeBg))
+    .focus((s) => s.bg(colors.hoverBg).border_color(colors.accent))
     .on_click((_e, cx) => {
       if (!busy) onRescan(cx);
     })
-    .child(div().text_size(10.5).font_medium().text_color(colors.accent).child(label));
+    .child(div().text_size(TYPE.meta).font_medium().text_color(colors.accent).child(label));
 }
 
 export function agentMenu(t, state, onSelect, opts = {}) {
@@ -177,16 +202,20 @@ export function agentMenu(t, state, onSelect, opts = {}) {
           const last = Boolean(lastKey && a.key === lastKey);
           return h_flex()
             .id("solve-agent-" + a.key)
-            .h(26)
-            .px(7)
-            .gap(5)
-            .rounded(5)
+            .h(CONTROL.md)
+            .px(SPACE.md)
+            .gap(SPACE.md)
+            .rounded(RADIUS.sm)
+            .border_1()
+            .border_color(withAlpha(colors.border, 0))
             .items_center()
+            .flex_none()
             .cursor_pointer()
-            .bg(last ? colors.hoverBg : colors.bg)
+            .bg(last ? colors.accentBg : colors.raised)
             .hover((s) => s.bg(colors.hoverBg))
-            .focus((s) => s.bg(colors.hoverBg))
-            .role("button")
+            .active((s) => s.bg(colors.activeBg))
+            .focus((s) => s.bg(colors.activeBg).border_color(colors.accent))
+            .role("menu_item")
             .aria_selected(last)
             .accessibility_label("Solve with " + (a.name || a.key) + (last ? " (last used)" : ""))
             .on_click((_e, cx) => {
@@ -201,7 +230,7 @@ export function agentMenu(t, state, onSelect, opts = {}) {
                 .flex_none()
                 .child(agentLogo(a, colors.fg)),
               div()
-                .text_size(11)
+                .text_size(TYPE.label)
                 .font_medium()
                 .text_color(last ? colors.accent : colors.fg)
                 .child(a.name || a.key),
@@ -209,18 +238,24 @@ export function agentMenu(t, state, onSelect, opts = {}) {
         })
       : [
           div()
-            .px(4)
-            .py(2)
-            .text_size(11)
+            .px(SPACE.md)
+            .py(SPACE.sm)
+            .rounded(RADIUS.sm)
+            .border_1()
+            .border_color(error ? withAlpha(colors.danger, 0.4) : colors.border)
+            .bg(error ? colors.dangerBg : colors.inset)
+            .text_size(TYPE.meta)
             .text_color(error ? colors.danger : colors.muted)
             .child(error ? `Couldn't load CLI agents: ${error}` : loading ? "Loading CLI agents…" : "No CLI agents installed"),
         ];
   if (error && agents.length > 0) {
     items.push(
       div()
-        .px(4)
-        .py(2)
-        .text_size(10.5)
+        .px(SPACE.md)
+        .py(SPACE.sm)
+        .rounded(RADIUS.sm)
+        .bg(colors.dangerBg)
+        .text_size(TYPE.meta)
         .text_color(colors.danger)
         .child(`Couldn't refresh CLI agents: ${error}`),
     );
@@ -236,17 +271,20 @@ export function agentMenu(t, state, onSelect, opts = {}) {
       ),
     );
   }
-  return h_flex()
+  return div()
     .id(opts.id || "flints-solve-menu")
+    .flex()
+    .flex_col()
     .w_full()
-    .flex_wrap()
-    .items_center()
-    .gap(4)
-    .p(4)
-    .rounded(6)
+    .max_h(CONTROL.menuMaxH)
+    .overflow_y_scrollbar()
+    .gap(SPACE.xxs)
+    .p(SPACE.xs)
+    .rounded(RADIUS.md)
     .border_1()
     .border_color(colors.border)
-    .bg(colors.bg)
+    .bg(colors.raised)
+    .role("menu")
     .children(items);
 }
 
@@ -314,16 +352,10 @@ export function solveStatusView(state) {
   return null;
 }
 
-function toneColor(colors, tone) {
-  if (tone === "error") return colors.danger;
-  if (tone === "fallback" || tone === "warning") return colors.warning;
-  if (tone === "success") return colors.success;
-  return colors.muted;
-}
-
 export function solveStatus(t, state, opts = {}) {
   const view = solveStatusView(state);
   if (!view) return null;
+  const c = tokens(t);
   const colors = palette(t, Boolean(opts.gh));
   const onRescan =
     typeof opts.onRescan === "function"
@@ -340,20 +372,10 @@ export function solveStatus(t, state, opts = {}) {
   const retryable =
     (view.tone === "error" || view.tone === "fallback") &&
     (retryStatuses.includes(view.status) || retryStatuses.includes(cause));
-  if (retryable && onRescan) {
-    return h_flex()
-      .w_full()
-      .items_center()
-      .gap(8)
-      .flex_wrap()
-      .children([
-        div().text_size(11).text_color(toneColor(colors, view.tone)).child(view.text),
-        rescanButton(colors, "Retry agent check", onRescan, Boolean(state?.solveBusy)),
-      ]);
-  }
-  return div()
-    .w_full()
-    .text_size(11)
-    .text_color(toneColor(colors, view.tone))
-    .child(view.text);
+  const tone = view.tone === "fallback" ? "warning" : view.tone;
+  const action =
+    retryable && onRescan
+      ? rescanButton(colors, "Retry agent check", onRescan, Boolean(state?.solveBusy))
+      : null;
+  return stateMessage(c, view.text, { tone, action, id: "flints-solve-status" });
 }

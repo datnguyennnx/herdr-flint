@@ -1,8 +1,11 @@
 import { div } from "gpui-kit";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { TextView } from "gpui-base";
 import { tokens } from "../lib/theme.js";
 import { icon } from "../lib/github-ui.js";
 import { relativeTime } from "../lib/format.js";
+import {
+  SPACE, TYPE, card, cardHeader, hDivider, linkControl, pill,
+} from "../lib/ui.js";
 
 function safeUrl(value) {
   const url = typeof value === "string" ? value.trim() : "";
@@ -37,33 +40,28 @@ function sourceDetails(report) {
   return id ? `${source} #${id}` : source;
 }
 
-function headerRow(report, actions, colors) {
+function headerRow(report, actions, c) {
   const verified = report.verified === true;
-  const badgeColor = verified ? colors.success : colors.warning;
+  const badgeColor = verified ? c.success : c.warning;
   const meta = [sourceDetails(report), associationLabel(report)].filter(Boolean).join(" · ");
   const children = [
     icon(verified ? "check" : "comment-discussion", 14, badgeColor),
-    div().text_size(12).font_semibold().text_color(colors.fg).child("Solver report"),
-    div()
-      .px(6)
-      .py(1)
-      .rounded(4)
-      .bg(colors.badgeBg)
-      .border_1()
-      .border_color(colors.borderMuted)
-      .child(
-        div()
-          .text_size(9.5)
-          .font_medium()
-          .text_color(badgeColor)
-          .child(verified ? "maintainer-verified" : "unverified"),
-      ),
+    div().text_size(TYPE.bodySmall).font_semibold().text_color(c.fg).child("Solver report"),
+    pill({
+      text: verified ? "maintainer-verified" : "unverified",
+      bg: c.badgeBg,
+      fg: badgeColor,
+      border: c.borderMuted,
+      height: 20,
+      px: SPACE.md,
+      size: 9.5,
+    }),
   ];
   if (meta) {
     children.push(
       div()
-        .text_size(10)
-        .text_color(colors.muted)
+        .text_size(10.5)
+        .text_color(c.muted)
         .child(verified ? meta : `source: ${meta}`),
     );
   }
@@ -71,74 +69,42 @@ function headerRow(report, actions, colors) {
   const login = authorLogin(report);
   if (login && actions && typeof actions.openAuthor === "function") {
     children.push(
-      div()
-        .id("flints-solver-report-author")
-        .text_size(11.5)
-        .font_medium()
-        .text_color(colors.fg)
-        .cursor_pointer()
-        .hover((s) => s.text_color(colors.link))
-        .focus((s) => s.text_color(colors.link))
-        .role("link")
-        .accessibility_label("Open " + login + " on GitHub")
-        .on_click((_e, cx) => actions.openAuthor(login, cx))
-        .child(login),
+      linkControl(
+        div().text_size(TYPE.label).font_medium().text_color(c.fg).child(login),
+        c,
+        { id: "flints-solver-report-author", label: "Open " + login + " on GitHub" },
+      ).on_click((_e, cx) => actions.openAuthor(login, cx)),
     );
   }
   const when = relativeTime(report.createdAt);
   if (when) {
-    children.push(div().text_size(11.5).text_color(colors.muted).child(`· ${when}`));
+    children.push(div().text_size(TYPE.label).text_color(c.muted).child(`· ${when}`));
   }
   const url = safeUrl(report.url || report.html_url);
   if (url && actions && typeof actions.openUrl === "function") {
     children.push(
-      div()
-        .id("flints-solver-report-link")
-        .text_size(11)
-        .text_color(colors.link)
-        .cursor_pointer()
-        .hover((s) => s.text_color(colors.fg))
-        .focus((s) => s.text_color(colors.fg))
-        .role("link")
-        .accessibility_label("Open solver report on GitHub")
-        .on_click((_e, cx) => actions.openUrl(url, cx))
-        .child("View on GitHub"),
+      linkControl(
+        div().text_size(TYPE.meta).text_color(c.accent).child("View on GitHub"),
+        c,
+        { id: "flints-solver-report-link", label: "Open solver report on GitHub", hoverColor: c.fg },
+      ).on_click((_e, cx) => actions.openUrl(url, cx)),
     );
   }
-  return h_flex().h(38).px(12).gap(8).items_center().bg(colors.subtle).children(children);
+  return cardHeader(c).children(children);
 }
 
 export function solverReportCard(t, report, actions, _opts = {}) {
   if (!report || typeof report.body !== "string" || !report.body) return null;
   const c = tokens(t);
   const verified = report.verified === true;
-  const colors = {
-    accent: verified ? c.success : c.warning,
-    success: c.success,
-    warning: c.warning,
-    border: verified ? c.success : c.borderMuted,
-    borderMuted: c.borderMuted,
-    bg: c.bg,
-    subtle: c.subtle,
-    fg: c.fg,
-    muted: c.muted,
-    badgeBg: c.badgeBg,
-    hoverBg: c.hover,
-    link: c.accent,
-  };
-  return v_flex()
+  return card(c, { border: verified ? c.success : c.borderMuted })
     .id("flints-solver-report")
-    .border_1()
-    .border_color(colors.border)
-    .rounded(8)
-    .bg(colors.bg)
-    .overflow_hidden()
     .accessibility_label(verified ? "Solver report, maintainer-verified" : "Solver report, unverified")
-    .child(headerRow(report, actions, colors))
-    .child(div().h(1).bg(colors.borderMuted))
+    .child(headerRow(report, actions, c))
+    .child(hDivider(c))
     .child(
       div()
-        .p(14)
+        .p(SPACE.lg)
         .child(TextView.markdown("flints-solver-report-md", String(report.body)).selectable(true)),
     );
 }

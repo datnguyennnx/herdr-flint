@@ -1,4 +1,5 @@
 import { v_flex, TextView, Editor } from "gpui-base";
+import { tokens, RADIUS, SPACE } from "./theme.js";
 
 const LANG = {
   ts: "js",
@@ -143,12 +144,13 @@ export function codeElement(theme, id, lang, state, lineCount, options = {}) {
   const raw = Number(lineCount);
   const full = Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
   const lines = maxLines ? Math.min(full, maxLines) : full;
+  const c = tokens(theme);
   return v_flex()
     .id(id)
-    .gap(10)
-    .p(10)
-    .rounded(8)
-    .bg(theme.background)
+    .gap(SPACE.md)
+    .p(SPACE.md)
+    .rounded(RADIUS.md)
+    .bg(c.inset)
     .child(
       v_flex()
         .h(lines * 18 + 12)

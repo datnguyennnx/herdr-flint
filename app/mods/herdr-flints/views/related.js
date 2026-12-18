@@ -3,6 +3,9 @@ import { v_flex, h_flex } from "gpui-base";
 import { tokens, inkOn } from "../lib/theme.js";
 import { icon } from "../lib/github-ui.js";
 import { relativeTime } from "../lib/format.js";
+import {
+  SPACE, TYPE, card, hDivider, interactiveRow, pill,
+} from "../lib/ui.js";
 
 function safeUrl(value) {
   const url = typeof value === "string" ? value.trim() : "";
@@ -31,21 +34,15 @@ function stateBadge(ref, colors) {
       : raw === "CLOSED"
         ? colors.closed
         : colors.open;
-  return h_flex()
-    .h(18)
-    .px(6)
-    .rounded(9)
-    .items_center()
-    .justify_center()
-    .flex_none()
-    .bg(color)
-    .child(
-      div()
-        .text_size(9.5)
-        .font_semibold()
-        .text_color(inkOn(color))
-        .child(label),
-    );
+  return pill({
+    text: label,
+    bg: color,
+    fg: inkOn(color),
+    height: 20,
+    px: SPACE.md,
+    size: 9.5,
+    weight: "semibold",
+  });
 }
 
 function reasonText(ref) {
@@ -86,7 +83,7 @@ function summaryText(ref) {
   return pieces.filter(Boolean).slice(0, 8).join(" · ");
 }
 
-function referenceCard(ref, actions, colors, index) {
+function referenceRow(ref, actions, colors, index) {
   const isPr = ref.kind === "pr";
   const kindLabel = isPr ? "PR" : "issue";
   const summary = summaryText(ref);
@@ -95,19 +92,19 @@ function referenceCard(ref, actions, colors, index) {
   const children = [
     h_flex()
       .items_center()
-      .gap(6)
+      .gap(SPACE.sm)
       .child(icon(isPr ? "git-pull-request" : "comment-discussion", 13, colors.muted))
       .child(div().text_size(10.5).font_semibold().text_color(colors.muted).child(isPr ? "PR" : "Issue"))
       .child(
         div()
-          .text_size(11)
+          .text_size(TYPE.meta)
           .font_family("JetBrains Mono")
           .text_color(colors.muted)
           .child(`#${number}`),
       )
       .child(
         div()
-          .text_size(12.5)
+          .text_size(TYPE.body)
           .font_semibold()
           .text_color(colors.fg)
           .flex_1()
@@ -117,26 +114,20 @@ function referenceCard(ref, actions, colors, index) {
       )
       .child(stateBadge(ref, colors)),
   ];
-  if (summary) children.push(div().text_size(11).text_color(colors.muted).child(summary));
+  if (summary) children.push(div().text_size(TYPE.meta).text_color(colors.muted).child(summary));
   const clickable = Boolean(url) && actions && typeof actions.openUrl === "function";
-  return v_flex()
+  const base = v_flex()
     .id(`flints-related-${ref.kind || "issue"}-${number}-${index}`)
-    .border_1()
-    .border_color(colors.border)
-    .rounded(6)
-    .bg(colors.bg)
-    .p(10)
-    .gap(5)
-    .when(clickable, (el) =>
-      el
-        .cursor_pointer()
-        .hover((s) => s.bg(colors.hoverBg))
-        .focus((s) => s.bg(colors.hoverBg))
-        .role("link")
-        .accessibility_label(`Open related ${kindLabel} #${number} on GitHub`)
-        .on_click((_e, cx) => actions.openUrl(url, cx)),
-    )
+    .w_full()
+    .px(SPACE.lg)
+    .py(SPACE.md)
+    .gap(SPACE.xs)
     .children(children);
+  if (!clickable) return base;
+  return interactiveRow(base, colors, {
+    role: "link",
+    label: `Open related ${kindLabel} #${number} on GitHub`,
+  }).on_click((_e, cx) => actions.openUrl(url, cx));
 }
 
 function uniqueRefs(references) {
@@ -159,39 +150,41 @@ export function relatedSection(t, references, actions, _opts = {}) {
   if (refs.length === 0) return null;
   const c = tokens(t);
   const colors = {
-    border: c.borderMuted,
-    bg: c.bg,
-    subtle: c.subtle,
+    surface: c.surface,
     fg: c.fg,
     muted: c.muted,
     accent: c.accent,
-    hoverBg: c.hover,
+    hover: c.hover,
+    selected: c.selected,
+    border: c.borderMuted,
+    borderMuted: c.borderMuted,
     open: c.success,
     closed: c.danger,
     merged: c.merged,
   };
+  const rowNodes = [];
+  refs.forEach((ref, index) => {
+    if (rowNodes.length > 0) rowNodes.push(hDivider(colors));
+    rowNodes.push(referenceRow(ref, actions, colors, index));
+  });
   return v_flex()
     .id("flints-related")
-    .gap(8)
+    .gap(SPACE.lg)
     .child(
       h_flex()
         .items_center()
-        .gap(8)
+        .gap(SPACE.md)
         .child(icon("repo", 14, colors.muted))
         .child(
           div()
-            .text_size(12)
+            .text_size(TYPE.bodySmall)
             .font_semibold()
             .text_color(colors.fg)
             .child(`Related issues & PRs (${refs.length})`),
         )
         .child(
-          div().text_size(10.5).text_color(colors.muted).child("linked references & mentions"),
+          div().text_size(TYPE.meta).text_color(colors.muted).child("linked references & mentions"),
         ),
     )
-    .child(
-      v_flex()
-        .gap(8)
-        .children(refs.map((ref, index) => referenceCard(ref, actions, colors, index))),
-    );
+    .child(card(colors).children(rowNodes));
 }
