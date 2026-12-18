@@ -190,6 +190,7 @@ function diffView(rows, c, diff) {
   const width = Math.min(4000, Math.max(320, maxLen * 6.4 + 140));
   return v_flex()
     .w_full()
+    .min_w(0)
     .bg(c.inset)
     .overflow_x_scrollbar()
     .child(

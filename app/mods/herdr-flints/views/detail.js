@@ -8,7 +8,7 @@ import {
   RADIUS, SPACE, TYPE, CONTROL, button, card, cardHeader as cardHeaderBase, copyButton,
   hDivider, labelPill, linkControl, pill, stateMessage,
 } from "../lib/ui.js";
-import { solveButton, solveMenu, solveStatus } from "../features/solve/ui.js";
+import { anchoredMenu, solveButton, solveMenu, solveStatus } from "../features/solve/ui.js";
 import { relatedSection } from "./related.js";
 import { solverReportCard } from "./solver_report.js";
 
@@ -95,7 +95,13 @@ function codeBlock(t, id, block, state) {
     .id(`${id}-block`)
     .child(header)
     .child(hDivider(c))
-    .child(div().p(SPACE.xs).child(codeElement(t, id, block.lang, state, block.lineCount)));
+    .child(
+      div()
+        .w_full()
+        .min_w(0)
+        .p(SPACE.xs)
+        .child(codeElement(t, id, block.lang, state, block.lineCount)),
+    );
 }
 
 function isOpen(issue) {
@@ -163,12 +169,17 @@ function header(t, issue, state, actions) {
   const actionChildren = [
     h_flex().items_center().gap(SPACE.sm).flex_wrap().flex_1().min_w(0).children(labelSlots),
   ];
+  const menu = solveMenu(t, state, actions, { gh: false });
   const solveControl = solveButton(t, state, actions, {
     label: "Solve with agent",
     gh: false,
     icon: "comment-discussion",
   });
-  if (solveControl) actionChildren.push(solveControl);
+  if (solveControl) {
+    actionChildren.push(
+      anchoredMenu(solveControl, menu, { id: "flints-solve-popup", anchor: "bottom_right" }),
+    );
+  }
   const actionRow = h_flex()
     .items_center()
     .justify_between()
@@ -176,11 +187,9 @@ function header(t, issue, state, actions) {
     .w_full()
     .children(actionChildren);
   const rows = [titleRow, actionRow];
-  const menu = solveMenu(t, state, actions, { gh: false });
-  if (menu) rows.push(menu);
   const status = solveStatus(t, state, { gh: false });
   if (status) rows.push(status);
-  return v_flex().px(SPACE.xl).py(SPACE.lg).gap(SPACE.md).children(rows);
+  return v_flex().w_full().min_w(0).px(SPACE.xl).py(SPACE.lg).gap(SPACE.md).children(rows);
 }
 
 function cardHeader(t, issue, actions) {
@@ -235,7 +244,7 @@ function markdownNodes(t, state, actions) {
     }
     return proseElement(t, `${idPrefix}-md-${index}`, text(block?.text));
   });
-  return [v_flex().gap(SPACE.lg).children(nodes)];
+  return [v_flex().w_full().min_w(0).gap(SPACE.lg).children(nodes)];
 }
 
 function authorRole(item, subject) {
@@ -329,9 +338,14 @@ function commentCard(t, issue, comment, index, actions) {
     .child(hDivider(c))
     .child(
       div()
+        .w_full()
+        .min_w(0)
         .p(SPACE.lg)
         .child(
-          TextView.markdown("flints-issue-comment-md-" + key, text(comment?.body)).selectable(true),
+          TextView.markdown("flints-issue-comment-md-" + key, text(comment?.body))
+            .selectable(true)
+            .w_full()
+            .min_w(0),
         ),
     );
 }
@@ -344,6 +358,8 @@ function commentsSection(t, state, actions) {
   if (comments.length === 0) return null;
   return v_flex()
     .id("flints-issue-comments")
+    .w_full()
+    .min_w(0)
     .gap(SPACE.md)
     .child(
       h_flex()
@@ -360,6 +376,8 @@ function commentsSection(t, state, actions) {
     )
     .child(
       v_flex()
+        .w_full()
+        .min_w(0)
         .gap(SPACE.md)
         .children(
           comments.map((comment, index) => commentCard(t, state.issue, comment, index, actions)),
@@ -375,6 +393,8 @@ function body(t, state, actions) {
     .child(hDivider(c))
     .child(
       v_flex()
+        .w_full()
+        .min_w(0)
         .p(SPACE.lg)
         .gap(SPACE.lg)
         .children(markdownNodes(t, state, actions)),
@@ -388,7 +408,9 @@ function body(t, state, actions) {
   const related = relatedSection(t, state.references, actions, { gh: false });
   if (related) children.push(related);
   return v_flex()
+    .w_full()
     .flex_1()
+    .min_w(0)
     .min_h(0)
     .overflow_y_scrollbar()
     .px(SPACE.xl)

@@ -46,6 +46,14 @@ function makeElement() {
 export function div() { return makeElement(); }
 export function svg() { return makeElement(); }
 export function image() { return makeElement(); }
+export const Popup = {
+  new(id, trigger) {
+    const el = makeElement();
+    el.id(id);
+    el.trigger(trigger);
+    return el;
+  },
+};
 `;
 const GPUI_BASE = `
 function makeElement() {
@@ -110,6 +118,7 @@ registerHooks({
 
 const theme = await import("../../app/mods/herdr-flints/lib/theme.js");
 const ui = await import("../../app/mods/herdr-flints/lib/ui.js");
+const markdownLib = await import("../../app/mods/herdr-flints/lib/markdown.js");
 const listView = await import("../../app/mods/herdr-flints/views/list.js");
 const detailView = await import("../../app/mods/herdr-flints/views/detail.js");
 const prDetailView = await import("../../app/mods/herdr-flints/views/pr_detail.js");
@@ -138,6 +147,48 @@ const SAMPLE_THEME = {
   ansi4: "#58a6ff",
   ansi5: "#bc8cff",
   idle: "#6e7681",
+};
+
+const GRAPHITE_THEME = {
+  canvas: "#131619",
+  background: "#131619",
+  popover: "#17191c",
+  surface: "#17191c",
+  raised: "#202225",
+  hover: "#ffffff0d",
+  selected: "#ffffff17",
+  border: "#25282c",
+  foreground: "#e8e9eb",
+  muted: "#a9adb3",
+  dim: "#8b8f95",
+  accent: "#3b82f6",
+  ansi1: "#f85149",
+  ansi2: "#3fb950",
+  ansi3: "#d29922",
+  ansi4: "#58a6ff",
+  ansi5: "#bc8cff",
+  idle: "#8b8f95",
+};
+
+const LIGHT_THEME = {
+  canvas: "#f6f8fa",
+  background: "#f6f8fa",
+  popover: "#ffffff",
+  surface: "#ffffff",
+  raised: "#f3f4f6",
+  hover: "#0000000d",
+  selected: "#00000017",
+  border: "#d0d7de",
+  foreground: "#1f2328",
+  muted: "#57606a",
+  dim: "#6e7781",
+  accent: "#0969da",
+  ansi1: "#cf222e",
+  ansi2: "#1a7f37",
+  ansi3: "#9a6700",
+  ansi4: "#0969da",
+  ansi5: "#8250df",
+  idle: "#6e7781",
 };
 
 const ACTIONS = {
@@ -204,6 +255,44 @@ test("theme tokens keep legacy keys and fix borders and surface contrast", () =>
   assert.equal(theme.diffColors(SAMPLE_THEME).additionBg, c.additionBg);
 });
 
+test("theme tokens preserve alpha parsing and composite translucent overlays", () => {
+  assert.equal(theme.normalizeHex("#ffffff0d"), "#ffffff0d");
+  assert.equal(theme.normalizeHex("#fff"), "#ffffff");
+  assert.equal(theme.normalizeHex("#ffffff0d", "#000000"), "#ffffff0d");
+  const parsed = theme.parseHex("#ffffff0d");
+  assert.equal(parsed.r, 255);
+  assert.ok(Math.abs(parsed.a - 13 / 255) < 1e-9);
+  assert.equal(theme.compositeHex("#ffffff0d", "#000000"), "#0d0d0d");
+  assert.equal(theme.withAlpha("#ffffff0d", 0.5), "#ffffff80");
+
+  const g = theme.tokens(GRAPHITE_THEME);
+  assert.equal(g.light, false);
+  assert.equal(g.selected.length, 7);
+  assert.notEqual(g.hover, "#ffffff");
+  assert.notEqual(g.selected, "#ffffff");
+  assert.ok(theme.luminance(g.selected) < 0.2);
+  assert.ok(theme.contrast(g.selected, g.fg) >= 4.5);
+  assert.ok(theme.contrast(g.hover, g.fg) >= 4.5);
+
+  const l = theme.tokens(LIGHT_THEME);
+  assert.equal(l.light, true);
+  assert.equal(l.selected.length, 7);
+  assert.ok(theme.luminance(l.selected) > 0.5);
+  assert.ok(theme.contrast(l.selected, l.fg) >= 4.5);
+  assert.ok(theme.contrast(l.hover, l.fg) >= 4.5);
+});
+
+test("markdown prose fills its column and code blocks scroll horizontally", () => {
+  const prose = markdownLib.proseElement(SAMPLE_THEME, "md-1", "Body");
+  assert.ok(hasCall(prose, "w_full"));
+  assert.ok(hasCall(prose, "min_w", 0));
+  const state = { value: () => "const value = " + "x".repeat(200) + ";" };
+  const code = markdownLib.codeElement(SAMPLE_THEME, "code-1", "js", state, 1);
+  assert.ok(hasCall(code, "w_full"));
+  assert.ok(hasCall(code, "min_w", 0));
+  assert.ok(code.items.some((item) => hasCall(item, "overflow_x_scrollbar")));
+});
+
 test("shared ui helpers use design tokens and accessible states", () => {
   const c = theme.tokens(SAMPLE_THEME);
   const card = ui.card(c);
@@ -234,6 +323,7 @@ test("shared ui helpers use design tokens and accessible states", () => {
   assert.ok(hasCall(active, "rounded", 6));
   assert.ok(hasCall(active, "role", "tab"));
   assert.ok(hasCall(active, "aria_selected", true));
+  assert.ok(hasCall(active, "border_color", theme.withAlpha(c.border, 0)));
   assert.ok(hasCall(ui.segment(c, false), "aria_selected", false));
 
   const error = ui.stateMessage(c, "Boom", { tone: "error" });
@@ -348,6 +438,9 @@ test("views and solve controls render with shared tokens and helpers", () => {
   assert.ok(hasCall(menu, "role", "menu"));
   assert.ok(hasCall(menu, "rounded", 8));
   assert.ok(hasCall(menu, "max_h", 240));
+  assert.ok(hasCall(menu, "self_start"));
+  assert.ok(hasCall(menu, "max_w", 260));
+  assert.ok(!hasCall(menu, "w_full"));
   const status = solveUi.solveStatus(SAMPLE_THEME, { solveResult: { ok: false, status: "missing-binary", message: "missing" } }, { actions: ACTIONS });
   assert.ok(hasCall(status, "rounded", 8));
 });

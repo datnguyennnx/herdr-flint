@@ -135,7 +135,36 @@ export function splitMarkdown(text, options = {}) {
 }
 
 export function proseElement(theme, id, text) {
-  return TextView.markdown(id, text).selectable(true);
+  return TextView.markdown(id, text).selectable(true).w_full().min_w(0);
+}
+
+function longestCodeLine(state) {
+  try {
+    if (!state || typeof state.value !== "function") return 0;
+    const value = state.value();
+    if (typeof value !== "string") return 0;
+    let longest = 0;
+    let column = 0;
+    for (const ch of value) {
+      if (ch === "\n") {
+        longest = Math.max(longest, column);
+        column = 0;
+      } else if (ch === "\t") {
+        column += 4 - (column % 4);
+      } else {
+        column += 1;
+      }
+    }
+    return Math.max(longest, column);
+  } catch {
+    return 0;
+  }
+}
+
+function codeMinWidth(state) {
+  const chars = longestCodeLine(state);
+  if (chars <= 0) return 0;
+  return Math.min(4000, Math.max(240, Math.round(96 + chars * 7.6)));
 }
 
 export function codeElement(theme, id, lang, state, lineCount, options = {}) {
@@ -147,13 +176,25 @@ export function codeElement(theme, id, lang, state, lineCount, options = {}) {
   const c = tokens(theme);
   return v_flex()
     .id(id)
+    .w_full()
+    .min_w(0)
     .gap(SPACE.md)
     .p(SPACE.md)
     .rounded(RADIUS.md)
     .bg(c.inset)
     .child(
       v_flex()
+        .w_full()
+        .min_w(0)
         .h(lines * 18 + 12)
-        .child(Editor.new(state).flex_1().min_h(0).text_size(12)),
+        .overflow_x_scrollbar()
+        .child(
+          Editor.new(state)
+            .w_full()
+            .min_w(codeMinWidth(state))
+            .flex_1()
+            .min_h(0)
+            .text_size(12),
+        ),
     );
 }

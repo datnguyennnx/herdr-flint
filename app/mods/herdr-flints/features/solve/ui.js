@@ -1,4 +1,4 @@
-import { div, image, svg } from "gpui-kit";
+import * as gpuiKit from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { GH } from "../../lib/github.js";
 import { icon } from "../../lib/github-ui.js";
@@ -6,6 +6,7 @@ import { tokens, withAlpha, RADIUS, SPACE, TYPE, CONTROL } from "../../lib/theme
 import { stateMessage } from "../../lib/ui.js";
 import { classifySolveResult, classifySolveStatus, SOLVE_STATUS } from "./client.js";
 
+const { div, image, svg } = gpuiKit;
 const MOD_ICON_PREFIX = "mods/herdr-flints/";
 
 const AGENT_LOGOS = {
@@ -103,7 +104,7 @@ function palette(t, gh) {
     bg: c.surface,
     raised: c.raised,
     inset: c.inset,
-    border: c.borderMuted,
+    border: c.border,
     fg: c.fg,
     muted: c.muted,
     danger: c.danger,
@@ -168,6 +169,8 @@ function rescanButton(colors, label, onRescan, busy, id = "flints-solve-rescan")
     .bg(colors.raised)
     .items_center()
     .justify_center()
+    .flex_none()
+    .self_start()
     .cursor_pointer()
     .role("button")
     .accessibility_label(label)
@@ -208,6 +211,9 @@ export function agentMenu(t, state, onSelect, opts = {}) {
             .rounded(RADIUS.sm)
             .border_1()
             .border_color(withAlpha(colors.border, 0))
+            .w_full()
+            .max_w(260)
+            .self_start()
             .items_center()
             .flex_none()
             .cursor_pointer()
@@ -241,6 +247,9 @@ export function agentMenu(t, state, onSelect, opts = {}) {
             .px(SPACE.md)
             .py(SPACE.sm)
             .rounded(RADIUS.sm)
+            .w_full()
+            .max_w(260)
+            .self_start()
             .border_1()
             .border_color(error ? withAlpha(colors.danger, 0.4) : colors.border)
             .bg(error ? colors.dangerBg : colors.inset)
@@ -254,6 +263,9 @@ export function agentMenu(t, state, onSelect, opts = {}) {
         .px(SPACE.md)
         .py(SPACE.sm)
         .rounded(RADIUS.sm)
+        .w_full()
+        .max_w(260)
+        .self_start()
         .bg(colors.dangerBg)
         .text_size(TYPE.meta)
         .text_color(colors.danger)
@@ -275,7 +287,9 @@ export function agentMenu(t, state, onSelect, opts = {}) {
     .id(opts.id || "flints-solve-menu")
     .flex()
     .flex_col()
-    .w_full()
+    .self_start()
+    .w(240)
+    .max_w(260)
     .max_h(CONTROL.menuMaxH)
     .overflow_y_scrollbar()
     .gap(SPACE.xxs)
@@ -304,6 +318,20 @@ export function solveMenu(t, state, actions, opts = {}) {
     onRescan,
     lastAgentKey: opts.lastAgentKey || state?.solveLastAgentKey,
   });
+}
+
+export function anchoredMenu(trigger, menu, opts = {}) {
+  if (!trigger) return null;
+  const Popup = gpuiKit.Popup;
+  if (Popup && typeof Popup.new === "function") {
+    let popup = Popup.new(opts.id || "flints-solve-popup", trigger)
+      .flex_none()
+      .anchor(opts.anchor || "bottom_right");
+    if (menu) popup = popup.content(menu);
+    return popup;
+  }
+  if (!menu) return trigger;
+  return h_flex().flex_col().items_start().gap(SPACE.xs).children([trigger, menu]);
 }
 
 export function solveStatusView(state) {

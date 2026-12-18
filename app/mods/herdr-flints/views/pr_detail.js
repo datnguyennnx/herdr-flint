@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { v_flex, h_flex, EditorState, TextView } from "gpui-base";
+import { v_flex, h_flex, EditorState } from "gpui-base";
 import { relativeTime } from "../lib/format.js";
 import { splitMarkdown, proseElement, codeElement, languageFor } from "../lib/markdown.js";
 import { tokens, inkOn, withAlpha } from "../lib/theme.js";
@@ -10,7 +10,7 @@ import {
 } from "../lib/ui.js";
 import { renderCommitsTab } from "./pr_commits.js";
 import { renderFilesTab } from "./pr_files.js";
-import { solveButton, solveMenu, solveStatus } from "../features/solve/ui.js";
+import { anchoredMenu, solveButton, solveMenu, solveStatus } from "../features/solve/ui.js";
 import { relatedSection } from "./related.js";
 import { solverReportCard } from "./solver_report.js";
 
@@ -171,7 +171,13 @@ function codeBlock(t, id, block, state) {
     .id(`${id}-block`)
     .child(header)
     .child(hDivider(c))
-    .child(div().p(SPACE.xs).child(codeElement(t, id, block.lang, state, block.lineCount)));
+    .child(
+      div()
+        .w_full()
+        .min_w(0)
+        .p(SPACE.xs)
+        .child(codeElement(t, id, block.lang, state, block.lineCount)),
+    );
 }
 
 function stateReasonLabel(pr) {
@@ -429,12 +435,17 @@ function actionRow(t, pr, state, actions) {
   const children = [
     h_flex().items_center().gap(SPACE.sm).flex_wrap().flex_1().min_w(0).children(labelSlots),
   ];
+  const menu = solveMenu(t, state, actions, { gh: false });
   const solveControl = solveButton(t, state, actions, {
     label: "Solve with agent",
     gh: false,
     icon: "git-pull-request",
   });
-  if (solveControl) children.push(solveControl);
+  if (solveControl) {
+    children.push(
+      anchoredMenu(solveControl, menu, { id: "flints-pr-solve-popup", anchor: "bottom_right" }),
+    );
+  }
   return h_flex().items_center().justify_between().gap(SPACE.md).w_full().children(children);
 }
 
@@ -501,12 +512,10 @@ function headerNode(t, pr, state, actions) {
   const meta = metaRow(pr, state, actions, t);
   if (meta) rows.push(meta);
   rows.push(actionRow(t, pr, state, actions));
-  const menu = solveMenu(t, state, actions, { gh: false });
-  if (menu) rows.push(menu);
   const status = solveStatus(t, state, { gh: false });
   if (status) rows.push(status);
   rows.push(tabsRow(pr, state, actions, t));
-  return v_flex().flex_none().px(SPACE.xl).py(SPACE.lg).gap(SPACE.md).bg(c.bg).children(rows);
+  return v_flex().w_full().min_w(0).flex_none().px(SPACE.xl).py(SPACE.lg).gap(SPACE.md).bg(c.bg).children(rows);
 }
 
 function markdownNodes(t, blocks, codeStates, idPrefix) {
@@ -520,7 +529,7 @@ function markdownNodes(t, blocks, codeStates, idPrefix) {
     }
     return proseElement(t, `${idPrefix}-md-${index}`, text(block?.text));
   });
-  return v_flex().gap(SPACE.lg).children(nodes);
+  return v_flex().w_full().min_w(0).gap(SPACE.lg).children(nodes);
 }
 
 function authorRole(item, pr) {
@@ -614,8 +623,11 @@ function descriptionCard(t, pr, state, actions) {
     blocks.length === 0
       ? div().text_size(TYPE.bodySmall).text_color(c.muted).child("(no description)")
       : markdownNodes(t, blocks, codeStates, idPrefix);
-  return card(c)
-    .children([headerRow, hDivider(c), v_flex().p(SPACE.lg).gap(SPACE.md).child(body)]);
+  return card(c).children([
+    headerRow,
+    hDivider(c),
+    v_flex().w_full().min_w(0).p(SPACE.lg).gap(SPACE.md).child(body),
+  ]);
 }
 
 function reviewVerb(review) {
@@ -645,6 +657,8 @@ function timelineCard(t, pr, actions, entry, index) {
     parts.push(hDivider(c));
     parts.push(
       v_flex()
+        .w_full()
+        .min_w(0)
         .p(SPACE.lg)
         .gap(SPACE.md)
         .child(markdownNodes(t, blocks, asArray(entry?.codeStates), idPrefix)),
@@ -942,11 +956,13 @@ function reviewThreadsSection(t, pr, state, actions) {
       const bodyText = text(comment.body);
       parts.push(
         v_flex()
+          .w_full()
+          .min_w(0)
           .p(SPACE.lg)
           .gap(SPACE.sm)
           .child(h_flex().items_center().gap(SPACE.sm).flex_wrap().children(rowChildren))
           .when(Boolean(bodyText), (el) =>
-            el.child(TextView.markdown(`${idPrefix}-c-${ckey}-md`, bodyText).selectable(true)),
+            el.child(proseElement(t, `${idPrefix}-c-${ckey}-md`, bodyText)),
           ),
       );
       if (commentIndex < list.length - 1) parts.push(hDivider(c));
@@ -992,7 +1008,9 @@ function conversationTab(t, pr, state, actions) {
   });
   return v_flex()
     .id("pr-tab-conversation")
+    .w_full()
     .flex_1()
+    .min_w(0)
     .min_h(0)
     .overflow_y_scrollbar()
     .px(SPACE.xl)

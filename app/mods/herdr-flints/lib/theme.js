@@ -23,33 +23,65 @@ function asObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
-function hexParts(value) {
+function parseColor(value) {
   if (typeof value !== "string") return null;
   const match = HEX.exec(value.trim());
   if (!match) return null;
   let raw = match[1].toLowerCase();
   if (raw.length === 3) raw = raw.replace(/./g, (c) => c + c);
-  return raw.slice(0, 6);
-}
-
-export function normalizeHex(value, fallback = "#808080") {
-  const parts = hexParts(value);
-  return parts ? `#${parts}` : normalizeHex(fallback, "#808080");
-}
-
-export function parseHex(value) {
-  const parts = hexParts(value);
-  if (!parts) return null;
   return {
-    r: parseInt(parts.slice(0, 2), 16),
-    g: parseInt(parts.slice(2, 4), 16),
-    b: parseInt(parts.slice(4, 6), 16),
+    r: parseInt(raw.slice(0, 2), 16),
+    g: parseInt(raw.slice(2, 4), 16),
+    b: parseInt(raw.slice(4, 6), 16),
+    a: raw.length === 8 ? parseInt(raw.slice(6, 8), 16) / 255 : 1,
   };
 }
 
 function toHex(r, g, b) {
   const part = (v) => clamp(Math.round(v), 0, 255).toString(16).padStart(2, "0");
   return `#${part(r)}${part(g)}${part(b)}`;
+}
+
+function alphaHex(value) {
+  return clamp(Math.round(clamp(Number(value) || 0, 0, 1) * 255), 0, 255)
+    .toString(16)
+    .padStart(2, "0");
+}
+
+function formatColor(color) {
+  const rgb = toHex(color.r, color.g, color.b);
+  return color.a >= 1 ? rgb : `${rgb}${alphaHex(color.a)}`;
+}
+
+function over(fg, bg) {
+  const alpha = clamp(fg.a, 0, 1);
+  return {
+    r: fg.r * alpha + bg.r * (1 - alpha),
+    g: fg.g * alpha + bg.g * (1 - alpha),
+    b: fg.b * alpha + bg.b * (1 - alpha),
+    a: 1,
+  };
+}
+
+export function compositeHex(value, backdrop, fallback = backdrop) {
+  const base = parseColor(backdrop) ?? parseColor("#121212");
+  const opaqueBase = base.a < 1 ? over(base, { r: 0, g: 0, b: 0, a: 1 }) : base;
+  const color = parseColor(value) ?? parseColor(fallback) ?? parseColor("#808080");
+  const solid = color.a < 1 ? over(color, opaqueBase) : color;
+  return toHex(solid.r, solid.g, solid.b);
+}
+
+export function normalizeHex(value, fallback = "#808080") {
+  const color = parseColor(value);
+  if (color) return formatColor(color);
+  const fb = parseColor(fallback) ?? parseColor("#808080");
+  return formatColor(fb);
+}
+
+export function parseHex(value) {
+  const color = parseColor(value);
+  if (!color) return null;
+  return { r: color.r, g: color.g, b: color.b, a: color.a };
 }
 
 function channel(v) {
@@ -88,8 +120,8 @@ function mix(a, b, amount) {
 }
 
 export function ensureContrast(value, background, min = 4.5) {
-  const bg = normalizeHex(background, "#121212");
-  const fg = normalizeHex(value, "#d0d0d0");
+  const bg = compositeHex(background, "#121212", "#121212");
+  const fg = compositeHex(value, bg, "#d0d0d0");
   if (contrast(fg, bg) >= min) return fg;
   const target = contrast("#000000", bg) >= contrast("#ffffff", bg) ? "#000000" : "#ffffff";
   for (let step = 1; step <= 10; step += 1) {
@@ -100,16 +132,13 @@ export function ensureContrast(value, background, min = 4.5) {
 }
 
 export function withAlpha(value, alpha) {
-  const hex = normalizeHex(value, "#808080");
-  const a = Math.round(clamp(Number(alpha) || 0, 0, 1) * 255)
-    .toString(16)
-    .padStart(2, "0");
-  return `${hex}${a}`;
+  const color = parseColor(value) ?? parseColor("#808080");
+  return `${toHex(color.r, color.g, color.b)}${alphaHex(alpha)}`;
 }
 
 function ensureContrastOn(value, backgrounds, min, fallback) {
-  const fg = normalizeHex(value, fallback);
-  const bgs = backgrounds.map((bg) => normalizeHex(bg, "#121212"));
+  const bgs = backgrounds.map((bg) => compositeHex(bg, "#121212", "#121212"));
+  const fg = compositeHex(value, bgs[0] ?? "#121212", fallback);
   if (bgs.every((bg) => contrast(fg, bg) >= min)) return fg;
   const target =
     Math.min(...bgs.map((bg) => contrast("#000000", bg))) >=
@@ -125,22 +154,27 @@ function ensureContrastOn(value, backgrounds, min, fallback) {
 
 export function isLightTheme(theme) {
   const t = asObject(theme);
-  const bg = normalizeHex(t.background ?? t.canvas ?? t.popover, "#121212");
+  const raw = parseColor(t.background ?? t.canvas ?? t.popover);
+  const bg = raw ? toHex(raw.r, raw.g, raw.b) : "#121212";
   return luminance(bg) > 0.42;
 }
 
 export function tokens(theme) {
   const t = asObject(theme);
   const light = isLightTheme(t);
-  const bg = normalizeHex(t.canvas ?? t.background, light ? "#f6f8fa" : "#121417");
-  const surface = normalizeHex(t.popover ?? t.surface, bg);
+  const bg = compositeHex(
+    t.canvas ?? t.background,
+    light ? "#ffffff" : "#000000",
+    light ? "#f6f8fa" : "#121417",
+  );
+  const surface = compositeHex(t.popover ?? t.surface, bg, bg);
   const opaque = surface;
-  const subtle = normalizeHex(t.surface ?? t.background, surface);
-  const inset = normalizeHex(t.background ?? t.canvas, bg);
-  const raised = normalizeHex(t.raised ?? t.popover ?? t.surface, surface);
-  const hover = normalizeHex(t.hover ?? t.selected, raised);
-  const selected = normalizeHex(t.selected ?? t.hover, hover);
-  const border = normalizeHex(t.border, light ? "#b6bcc4" : "#3a4048");
+  const subtle = compositeHex(t.surface ?? t.background, surface, surface);
+  const inset = compositeHex(t.background ?? t.canvas, bg, bg);
+  const raised = compositeHex(t.raised ?? t.popover ?? t.surface, surface, surface);
+  const hover = compositeHex(t.hover ?? t.selected, raised, raised);
+  const selected = compositeHex(t.selected ?? t.hover, hover, hover);
+  const border = compositeHex(t.border, bg, light ? "#b6bcc4" : "#3a4048");
   const borderMuted = withAlpha(border, light ? 0.55 : 0.65);
   const textSurfaces = [bg, surface];
   const fg = ensureContrastOn(
@@ -273,7 +307,7 @@ export function labelColors(label, themeOrTokens) {
   const c =
     themeOrTokens && themeOrTokens.__themeTokens ? themeOrTokens : tokens(themeOrTokens);
   const item = typeof label === "string" ? { color: label } : asObject(label);
-  const parts = hexParts(item.color);
-  const bg = parts ? `#${parts}` : c.raised;
+  const color = parseColor(item.color);
+  const bg = color ? compositeHex(formatColor(color), c.raised, c.raised) : c.raised;
   return { bg, fg: inkOn(bg) };
 }
