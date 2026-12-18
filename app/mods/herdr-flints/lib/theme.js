@@ -119,18 +119,6 @@ function mix(a, b, amount) {
   );
 }
 
-export function ensureContrast(value, background, min = 4.5) {
-  const bg = compositeHex(background, "#121212", "#121212");
-  const fg = compositeHex(value, bg, "#d0d0d0");
-  if (contrast(fg, bg) >= min) return fg;
-  const target = contrast("#000000", bg) >= contrast("#ffffff", bg) ? "#000000" : "#ffffff";
-  for (let step = 1; step <= 10; step += 1) {
-    const next = mix(fg, target, step / 10);
-    if (contrast(next, bg) >= min) return next;
-  }
-  return target;
-}
-
 export function withAlpha(value, alpha) {
   const color = parseColor(value) ?? parseColor("#808080");
   return `${toHex(color.r, color.g, color.b)}${alphaHex(alpha)}`;
@@ -258,24 +246,6 @@ export function tokens(theme) {
   return result;
 }
 
-export const themeTokens = tokens;
-
-export function statusColors(theme) {
-  const c = tokens(theme);
-  return {
-    open: c.success,
-    closed: c.danger,
-    merged: c.merged,
-    draft: c.neutral,
-    success: c.success,
-    danger: c.danger,
-    warning: c.warning,
-    info: c.info,
-    neutral: c.neutral,
-    ink: inkOn,
-  };
-}
-
 export function diffColors(theme) {
   const c = tokens(theme);
   return {
@@ -297,10 +267,6 @@ export function diffColors(theme) {
     wordAddBg: c.wordAddBg,
     wordDelBg: c.wordDelBg,
   };
-}
-
-export function labelColor(label, themeOrTokens) {
-  return labelColors(label, themeOrTokens).bg;
 }
 
 export function labelColors(label, themeOrTokens) {

@@ -80,7 +80,7 @@ The mod is the only component that talks to the user interface and launches proc
 | --- | --- |
 | `mod.json` | Herdr mod manifest: name, place `none`, `focusable: true`, title, description, overlay dialog (560, 0.75), palette entry "Open Flints". |
 | `main.js` | `FlintsPanel` view: cwd resolution, SWR cache loading, polling/backoff, detail pane split, keyboard, URL opening, solve state machine, agent rescan/last-agent state. |
-| `core/state.js` | State shapes, repo normalization/identity, frozen solve target identity and keys, closed-item check. |
+| `core/state.js` | State shapes, repo normalization/identity, frozen solve target objects with field-by-field identity comparison, closed-item check. |
 | `core/context.js` | Resolves workspace cwd from props/panes/focused/spaces (same-tab sibling fallback). |
 | `core/cache.js` | In-memory LRU caches (cap 20) for issue/PR lists and details; TTL constants 10s/60s. |
 | `core/actions.js` | Action dispatch layer, GitHub login validation, trusted URL parser, settings trusted-host extraction. |
@@ -89,7 +89,8 @@ The mod is the only component that talks to the user interface and launches proc
 | `lib/normalize.js` | Defensive normalization of lists/details/references/threads/checks/commits/files; solver report detection and trust ranking. |
 | `lib/markdown.js` | Fence-aware markdown splitting for prose/code blocks, language mapping, read-only code elements. |
 | `lib/theme.js` | Theme tokens from Herdr `theme()` with contrast enforcement, light/dark detection, label/diff colors. |
-| `lib/github.js` / `lib/github-ui.js` | GitHub dark palette fallback, unified diff parser (`diffRows`), local SVG icon helper. |
+| `lib/github.js` | Unified diff parser (`diffRows`). |
+| `lib/github-ui.js` | Local SVG icon helper (`icon`) using theme tokens. |
 | `lib/format.js` | Relative time, titles/meta formatting. |
 | `views/list.js` | Issue/PR tabs, cards, preview chip, triage/solve menu. |
 | `views/detail.js` | Issue detail: header, markdown/code blocks, comments, solver report, related. |
@@ -103,10 +104,10 @@ The mod is the only component that talks to the user interface and launches proc
 
 | Path | Responsibility |
 | --- | --- |
-| `scripts/install.sh` | Build, copy mod+binary with manifest, link `flints`, merge key binding, `herdr-app check`, bar setup. |
+| `scripts/install.sh` | Build, copy mod+binary with manifest, prune obsolete manifest-listed files (preserving existing files when no prior manifest), link `flints`, merge key binding, `herdr-app check`, bar setup, clean owned legacy backups. |
 | `scripts/setup-bar.sh` | Clone `sheet-tabs` → `flints-tabs` and `layouts/main.json` → `layouts/flints.json` atomically without backups, removing owned legacy clone/layout backups; originals untouched. |
 | `scripts/patch-bar.mjs` / `scripts/patch-layout.mjs` | Surgical, atomic patches for the bar button and layout mod pointer; fail safely on unsupported shapes. |
-| `scripts/uninstall.sh` | Restore main layout if active, remove owned resources via manifest, prune key/link only if owned, remove owned legacy backups atomically without creating new ones. |
+| `scripts/uninstall.sh` | Restore main layout if active, remove manifest-listed owned resources (preserving existing files when a tree has no manifest), prune key/link only if owned, remove owned legacy backups without creating new ones. |
 | `scripts/tests/install-test.sh` | Isolated install/upgrade/uninstall tests with mocked `cargo`/`herdr-app`. |
 | `Makefile` | `install`, `uninstall`, `test`, `test-js`, `lint`, `check`. |
 | `.github/workflows/ci.yml` | Ubuntu CI: rustfmt, clippy, cargo test, Node 20 JS tests, installer tests. |
@@ -115,7 +116,7 @@ The mod is the only component that talks to the user interface and launches proc
 
 - `flints.issue.list/v1`, `flints.issue/v1`, `flints.issue.timeline/v1`
 - `flints.pr.list/v1`, `flints.pr/v1`, `flints.pr.threads/v1`, `flints.pr.diff/v1`, `flints.pr.commits/v1`, `flints.pr.checks/v1`
-- `flints.context/v1` (contains `brief` and alias `taskBrief`)
+- `flints.context/v1` (contains `brief` and compatibility alias `taskBrief`)
 - `flints.brief/v1`
 - `flints.solve/v1`
 

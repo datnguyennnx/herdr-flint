@@ -435,10 +435,9 @@ function actionRow(t, pr, state, actions) {
   const children = [
     h_flex().items_center().gap(SPACE.sm).flex_wrap().flex_1().min_w(0).children(labelSlots),
   ];
-  const menu = solveMenu(t, state, actions, { gh: false });
+  const menu = solveMenu(t, state, actions);
   const solveControl = solveButton(t, state, actions, {
     label: "Solve with agent",
-    gh: false,
     icon: "git-pull-request",
   });
   if (solveControl) {
@@ -512,7 +511,7 @@ function headerNode(t, pr, state, actions) {
   const meta = metaRow(pr, state, actions, t);
   if (meta) rows.push(meta);
   rows.push(actionRow(t, pr, state, actions));
-  const status = solveStatus(t, state, { gh: false });
+  const status = solveStatus(t, state);
   if (status) rows.push(status);
   rows.push(tabsRow(pr, state, actions, t));
   return v_flex().w_full().min_w(0).flex_none().px(SPACE.xl).py(SPACE.lg).gap(SPACE.md).bg(c.bg).children(rows);
@@ -995,11 +994,11 @@ function conversationTab(t, pr, state, actions) {
   const prepared = asObject(state?.prepared);
   const timeline = asArray(prepared.timeline);
   const children = [];
-  const report = solverReportCard(t, state.report, actions, { gh: false });
+  const report = solverReportCard(t, state.report, actions);
   if (report) children.push(report);
   children.push(descriptionCard(t, pr, state, actions));
   const refs = [...asArray(state.references), ...asArray(pr.references), ...closingRefs(pr)];
-  const related = relatedSection(t, refs, actions, { gh: false });
+  const related = relatedSection(t, refs, actions);
   if (related) children.push(related);
   const threads = reviewThreadsSection(t, pr, state, actions);
   if (threads) children.push(threads);

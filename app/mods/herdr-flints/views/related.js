@@ -145,7 +145,7 @@ function uniqueRefs(references) {
   return out;
 }
 
-export function relatedSection(t, references, actions, _opts = {}) {
+export function relatedSection(t, references, actions) {
   const refs = uniqueRefs(references);
   if (refs.length === 0) return null;
   const c = tokens(t);

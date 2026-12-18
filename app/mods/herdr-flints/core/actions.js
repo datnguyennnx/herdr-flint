@@ -1,5 +1,3 @@
-import { div } from "gpui-kit";
-
 const GITHUB_HOST = "github.com";
 const LOGIN_RE = /^[A-Za-z0-9-]+$/;
 const HOST_RE =
@@ -61,24 +59,12 @@ export function parseTrustedUrl(raw, extraHosts = []) {
   return url.href;
 }
 
-function chip(t, label, onClick) {
-  const base = div().px(10).py(4).rounded(6).bg(t.background).text_color(t.foreground);
-  return base.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick).child(label);
-}
-
-function dim(t, label) {
-  return div().text_color(t.dim).child(label);
-}
-
-export function createActions(widget, t) {
+export function createActions(widget) {
   return {
     switchTab: (tab, cx) => widget.switchTab(tab, cx),
     setPrTab: (tab, cx) => widget.setPrTab(tab, cx),
     refresh: (cx) => widget.load(cx, { force: true }),
-    open: (indexOrTarget, cx) => widget.open(indexOrTarget, cx),
-    openTarget: (target, cx) => widget.openTarget(target, cx),
-    chip: (label, onClick) => chip(t, label, onClick),
-    dim: (label) => dim(t, label),
+    open: (index, cx) => widget.open(index, cx),
     openAuthor: (login, cx) => {
       if (!isValidGithubLogin(login)) {
         if (typeof widget.fail === "function") widget.fail(new Error("Invalid GitHub login."), cx);
@@ -89,10 +75,7 @@ export function createActions(widget, t) {
     openUrl: (url, cx) => widget.openUrl(url, cx),
     openSolveMenu: (cx) => widget.openSolveMenu(cx),
     solve: (agentKey, cx) => widget.solve(agentKey, cx),
-    toggleListSolveMenu: (indexOrTarget, cx) => widget.toggleListSolveMenu(indexOrTarget, cx),
-    toggleListSolveTarget: (target, cx) => widget.toggleListSolveMenu(target, cx),
-    solveListItem: (indexOrTarget, agentKey, cx) => widget.solveListItem(indexOrTarget, agentKey, cx),
-    solveListTarget: (target, agentKey, cx) => widget.solveListItem(target, agentKey, cx),
-    solveTargetFor: (item, kind) => widget.solveTargetFor(item, kind),
+    toggleListSolveTarget: (target, cx) => widget.toggleListSolveTarget(target, cx),
+    solveListTarget: (target, agentKey, cx) => widget.solveListTarget(target, agentKey, cx),
   };
 }

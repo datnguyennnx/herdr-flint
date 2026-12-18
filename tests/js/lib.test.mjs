@@ -782,7 +782,7 @@ test("api applies safe defaults and optional limits", async () => {
     await api.fetchIssueList("/repo", "5");
     assert.equal(calls[2].args[3], "5");
 
-    await api.fetchIssueList("/repo", { limit: 7, timeoutMs: 900 });
+    await api.fetchIssueList("/repo", 7, { timeoutMs: 900 });
     assert.equal(calls[3].args[3], "7");
     assert.equal(calls[3].options.timeout, 900);
 

@@ -10,8 +10,6 @@ pub enum Value {
     Str(String),
     Arr(Vec<Value>),
     Obj(Vec<(String, Value)>),
-    #[allow(dead_code)]
-    Raw(String),
 }
 
 impl Value {
@@ -68,7 +66,6 @@ impl Value {
                 }
                 out.push('}');
             }
-            Value::Raw(text) => out.push_str(text),
         }
     }
 
@@ -77,17 +74,6 @@ impl Value {
             .iter()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value)
-    }
-
-    #[allow(dead_code)]
-    pub fn obj_get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        match self {
-            Value::Obj(fields) => fields
-                .iter_mut()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value),
-            _ => None,
-        }
     }
 
     pub fn get_str(&self, key: &str) -> Option<&str> {
@@ -167,11 +153,6 @@ pub fn string(text: impl Into<String>) -> Value {
 
 pub fn number(n: u64) -> Value {
     Value::Num(n.to_string())
-}
-
-#[allow(dead_code)]
-pub fn raw(text: impl Into<String>) -> Value {
-    Value::Raw(text.into())
 }
 
 pub fn opt_str(value: Option<&str>) -> Value {
@@ -467,15 +448,10 @@ mod tests {
     }
 
     #[test]
-    fn raw_values_pass_through_untouched() {
-        let value = obj(vec![
-            ("big", raw("123456789012345678901234567890")),
-            ("script", raw("[1,2,]")),
-        ]);
-        assert_eq!(
-            value.stringify(),
-            r#"{"big":123456789012345678901234567890,"script":[1,2,]}"#
-        );
+    fn large_number_lexemes_round_trip() {
+        let input = r#"{"big":123456789012345678901234567890}"#;
+        let value = Value::parse(input).unwrap();
+        assert_eq!(value.stringify(), input);
     }
 
     #[test]
@@ -518,11 +494,24 @@ mod tests {
     }
 
     #[test]
-    fn mutating_an_object_updates_the_field() {
-        let mut value = Value::parse(r#"{"a":1}"#).unwrap();
-        *value.obj_get_mut("a").unwrap() = number(2);
-        assert_eq!(value.stringify(), r#"{"a":2}"#);
-        assert!(value.obj_get_mut("missing").is_none());
+    fn parses_empty_containers_and_preserves_field_order() {
+        let input = r#"{"b":[],"a":{},"c":[true,false,null]}"#;
+        let value = Value::parse(input).unwrap();
+        assert_eq!(value.stringify(), input);
+        assert_eq!(
+            value
+                .get("b")
+                .and_then(Value::as_arr)
+                .map(|items| items.len()),
+            Some(0)
+        );
+        assert_eq!(
+            value
+                .get("a")
+                .and_then(Value::as_obj)
+                .map(|fields| fields.len()),
+            Some(0)
+        );
     }
 
     #[test]

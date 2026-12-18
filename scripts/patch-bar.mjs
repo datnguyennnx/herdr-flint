@@ -20,7 +20,6 @@ if (!raw.trim()) fail(`${filePath} is empty`);
 const expression = ".child(h_flex().id(\"panel-flints\").h(28).px(9).gap(6).flex_none().items_center().rounded(6).text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover)).on_mouse_down(\"left\", stop).on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: \"herdr-flints\", kind: \"popup\", width: 480, height: 0.7, at: \"pointer\", props: { mode: \"dropdown\" } }); }).child(svg(\"mods/flints-tabs/flints.svg\").size(14)).child(\"Flints\"))";
 const panelIdPattern = /\.id\s*\(\s*["']panel-flints["']\s*\)/;
 const anchorPattern = /\.when\s*\(\s*panelIcons\s*&&\s*enabled\.includes\(\s*["']changes["']\s*\)/;
-const relaxedAnchorPattern = /enabled\.includes\(\s*["']changes["']\s*\)/;
 
 const eol = raw.includes("\r\n") ? "\r\n" : "\n";
 const lines = raw.split(/\r?\n/);
@@ -43,13 +42,7 @@ if (existing.length > 0) {
   lines[idx] = indentOf(idx) + expression;
   action = "updated";
 } else {
-  let anchors = lines.flatMap((line, i) => (anchorPattern.test(line) ? [i] : []));
-  if (anchors.length === 0) {
-    anchors = lines.flatMap((line, i) => (relaxedAnchorPattern.test(line) && line.includes("panelIcons") ? [i] : []));
-  }
-  if (anchors.length === 0) {
-    anchors = linesWith('.when(panelIcons && enabled.includes("changes"');
-  }
+  const anchors = lines.flatMap((line, i) => (anchorPattern.test(line) ? [i] : []));
   if (anchors.length !== 1) {
     fail(
       `unsupported shape in ${filePath}: expected exactly 1 panelIcons changes anchor, found ${anchors.length}`,

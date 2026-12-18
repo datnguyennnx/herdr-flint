@@ -51,7 +51,7 @@ This document records what Flints relies on from the Herdr host, verified agains
 
 ### From `gpui-kit` / `gpui-base` / view context
 
-- UI primitives: `View`, `div`, `v_flex`, `h_flex`, `TextView.markdown`, `Editor`/`EditorState` (read-only code/syntax view), `image`, `svg`, focus/scroll/accessibility node builders.
+- UI primitives: `View`, `div`, `v_flex`, `h_flex`, `TextView.markdown`, `Editor`/`EditorState` (read-only code/syntax view), `image`, `svg`, `Popup` (`anchoredMenu` creates solve dropdowns with `anchor: "top_right"`, opening below their trigger), focus/scroll/accessibility node builders.
 - `View` context: `cx.focus_handle()`, `cx.spawn()`, `cx.notify()`, `cx.timer.every()`, `cx.sleep()`, `cx.stop_propagation()`, `cx.write_to_clipboard()`, `cx.open_url()` (preferred; fallback `exec("open"/"xdg-open")`).
 - Icons are referenced from the app home: `svg("mods/herdr-flints/icons/<name>.svg")` and agent logos under `icons/agents/`; assets are validated to stay under `mods/herdr-flints/` and end in `.svg`.
 
@@ -70,20 +70,20 @@ This document records what Flints relies on from the Herdr host, verified agains
 
 ## Theme tokens
 
-`lib/theme.js` converts `theme()` values (with fallbacks) into a normalized token set:
+`lib/theme.js` converts `theme()` values (with fallback colors) into a normalized token set via `tokens(theme)`:
 
 - Surfaces: `canvas`/`background`, `popover`/`surface`, `surface`/`subtle`, `raised`, `hover`, `selected`, `border`, `borderMuted`.
 - Foreground: `foreground`/`terminal_foreground`, `muted`, `dim`, with contrast enforcement against background (4.5/3.5/3.0 targets).
 - Semantic colors: `accent` (plus `ansi4`/`solid` fallbacks), `success` (`ansi2`/`done`), `danger` (`ansi1`/`blocked`), `warning` (`ansi3`/`working`), `info`, `merged` (`ansi5`/`unknown`), `neutral` (`idle`/`muted`), with contrast checks.
 - Diff/label tokens: `additionBg`, `deletionBg`, `additionNumBg`, `deletionNumBg`, `hunkBg`, `hunkText`, `wordAddBg`, `wordDelBg`, `accentBg`, `badgeBg`, `tabUnderline`.
-- Light/dark detection uses relative luminance (`> 0.42` treated as light); fallback palettes exist for missing theme keys.
-- Direct theme keys used in views: `popover`, `hover`, `accent`, `blocked`, `background`, `foreground`, `dim`, `working`, `done` (with `tokens()`/`palette()` fallbacks).
+- Light/dark detection uses relative luminance (`> 0.42` treated as light); missing theme keys use fallback colors.
+- Views render through the token APIs (`tokens()`, `diffColors()`, `labelColors()`); the solve UI builds its local color palette from `tokens()`, and `lib/github-ui.js` icon colors default to `tokens(theme()).muted`.
 
 ## Scripts and host configuration
 
-- `install.sh` writes the mod to `$HERDR_APP_HOME/mods/herdr-flints`, copies the binary to `bin/herdr-flints`, updates `$HERDR_APP_HOME/keys.json` (`global["cmd-shift-f"] = "mod.open:herdr-flints"` only if absent), runs `herdr-app check`, then runs `setup-bar.sh` when `mods/sheet-tabs/main.js` and `layouts/main.json` exist.
-- `setup-bar.sh` clones `sheet-tabs` into `mods/flints-tabs` and injects the **Flints** button into the cloned `main.js` via `patch-bar.mjs` (anchored on `enabled.includes("changes")`, idempotent `panel-flints` marker; unsupported shapes fail safely). It clones `layouts/main.json` to `layouts/flints.json` via `patch-layout.mjs` (changes the single `content.mod: "sheet-tabs"` entry to `"flints-tabs"`, sets title `Herdr (Flints)`; refuses ambiguous shapes). Clone files/layout are replaced atomically without backups and owned legacy clone/layout backups are removed; originals are untouched.
-- `uninstall.sh` restores `main` layout when active (via `herdr-app status` + `layout.switch`), removes only owned files (manifest or known owned lists), removes owned legacy Flints backups without following symlinked directories, removes `flints` symlink only if it points at the install, removes `cmd-shift-f` only if its value is ours (node with jq fallback, atomic write without backups), keeps unrelated files, and refuses `/` or paths escaping `app_home`.
+- `install.sh` writes the mod to `$HERDR_APP_HOME/mods/herdr-flints`, records `.flints-manifest`, copies the binary to `bin/herdr-flints`, updates `$HERDR_APP_HOME/keys.json` (`global["cmd-shift-f"] = "mod.open:herdr-flints"` only if absent), runs `herdr-app check`, then runs `setup-bar.sh` when `mods/sheet-tabs/main.js` and `layouts/main.json` exist. Reruns prune obsolete files listed in the previous manifest while keeping unrelated files; when no previous manifest exists, existing files are preserved and a fresh manifest is written. Only owned legacy Flints backups are cleaned up; no new backups are created.
+- `setup-bar.sh` clones `sheet-tabs` into `mods/flints-tabs`, writes `.flints-manifest`, and injects the **Flints** button into the cloned `main.js` via `patch-bar.mjs` (accepts only the unique `.when(panelIcons && enabled.includes("changes"), ...)` anchor; idempotent `panel-flints` marker; relaxed anchors and unsupported shapes fail safely). It clones `layouts/main.json` to `layouts/flints.json` via `patch-layout.mjs` (changes the single `content.mod: "sheet-tabs"` entry to `"flints-tabs"`, sets title `Herdr (Flints)`; refuses ambiguous shapes). Clone files/layout are replaced atomically without backups and owned legacy clone/layout backups are removed; obsolete manifest-listed clone files are pruned while unrelated files are preserved (without a prior manifest, existing clone files are preserved and a fresh manifest is written); originals are untouched.
+- `uninstall.sh` restores `main` layout when active (via `herdr-app status` + `layout.switch`), removes only files listed in each tree's `.flints-manifest` and always removes `layouts/flints.json`, the owned `flints` symlink, and the owned `cmd-shift-f` binding. A mod tree without a manifest preserves its existing files with a notice and removes only empty directories; unrelated files are kept. Owned legacy Flints backups are removed without following symlinked directories, and `cmd-shift-f` is updated via node or the jq fallback with an atomic write without backups; refuses `/` or paths escaping `app_home`.
 - Herdr reloads mod copies when files under `mods/` change; the installed copy is separate from the repository checkout. `herdr-app check` runs `init()` with `checking() === true`; the panel returns early in that case after setting up its handle to avoid side effects.
 
 ## Unsupported / not implemented (honest gaps)

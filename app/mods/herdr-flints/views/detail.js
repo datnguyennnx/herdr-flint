@@ -169,10 +169,9 @@ function header(t, issue, state, actions) {
   const actionChildren = [
     h_flex().items_center().gap(SPACE.sm).flex_wrap().flex_1().min_w(0).children(labelSlots),
   ];
-  const menu = solveMenu(t, state, actions, { gh: false });
+  const menu = solveMenu(t, state, actions);
   const solveControl = solveButton(t, state, actions, {
     label: "Solve with agent",
-    gh: false,
     icon: "comment-discussion",
   });
   if (solveControl) {
@@ -187,7 +186,7 @@ function header(t, issue, state, actions) {
     .w_full()
     .children(actionChildren);
   const rows = [titleRow, actionRow];
-  const status = solveStatus(t, state, { gh: false });
+  const status = solveStatus(t, state);
   if (status) rows.push(status);
   return v_flex().w_full().min_w(0).px(SPACE.xl).py(SPACE.lg).gap(SPACE.md).children(rows);
 }
@@ -400,12 +399,12 @@ function body(t, state, actions) {
         .children(markdownNodes(t, state, actions)),
     );
   const children = [];
-  const report = solverReportCard(t, state.report, actions, { gh: false });
+  const report = solverReportCard(t, state.report, actions);
   if (report) children.push(report);
   children.push(cardEl);
   const comments = commentsSection(t, state, actions);
   if (comments) children.push(comments);
-  const related = relatedSection(t, state.references, actions, { gh: false });
+  const related = relatedSection(t, state.references, actions);
   if (related) children.push(related);
   return v_flex()
     .w_full()

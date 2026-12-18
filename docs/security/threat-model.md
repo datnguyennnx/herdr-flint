@@ -50,7 +50,7 @@ This document lists security threats Flints considers, the mitigations implement
 
 **Mitigations:**
 
-- JS `core/state.js` builds frozen solve targets validated (`host/owner/repo#kind<number>`), checks repo identity (`host|owner/repo|root`), rejects mismatched target/repo/kind/number, blocks closed items for list solve, and drops target/menu on repository change.
+- JS `core/state.js` builds frozen solve target objects validated (`host`, `owner`, `repo`, `kind`, `number`) and compares them field-by-field via `sameSolveTarget`, checks repo identity (`host|owner/repo|root`), rejects mismatched target/repo/kind/number, blocks closed items for list solve, and drops target/menu on repository change.
 - Detail loads that return a different number or repository close the view with "The GitHub target changed; reopen this view."
 - Stale data blocks launches (`requireFresh`) until refreshed/poll succeeds.
 - Rust `repo.rs` re-resolves repository for every CLI call; `check_slug` verifies explicit slug refs.
@@ -66,7 +66,7 @@ This document lists security threats Flints considers, the mitigations implement
 - Read commands never mutate GitHub (`capabilities.write:false` in snapshots; only `features/actions` calls mutating `gh`).
 - Write commands are dry-run by default; `--apply` is required. `--apply` is rejected on `context`/`solve` (usage error).
 - JS UI never calls write commands; solve prompt instructs writes only via flints commands with `--apply` after verification.
-- `pr reply` requires a non-empty thread ID without whitespace/control and validates thread ownership when applying for a repo.
+- `pr reply` requires a non-empty thread ID without whitespace/control and validates thread ownership when applying.
 - Body files validated: regular file, ≤200,000 bytes, no NUL, valid UTF-8, non-empty; bodies sent via stdin (`--body-file -`), not argv.
 - Applied result URLs validated as strict `https://github.com/...` URLs; otherwise derived URL is used with a warning.
 
@@ -146,9 +146,9 @@ This document lists security threats Flints considers, the mitigations implement
 
 **Threat:** Wrong `HERDR_APP_HOME`/`FLINTS_BIN_DIR`, malicious manifest, symlink tricks, or failed partial writes damage user files.
 
-**Mitigations:** path validation (absolute, no newlines, refuse `/`), `remove_path` restricted under `app_home`, manifest entries filtered for absolute/`..`/dot entries, refusal to replace directories with files, manifest-driven owned-file pruning (unrelated files preserved), atomic temp+rename writes/replacements for mod files/binary/manifest/keys/bar/layout/link with no backup creation, safe removal of owned legacy Flints backups without following symlinked directories, `herdr-app check` gate before declaring install success, unsupported upstream shapes fail without modifying targets. `herdr-app check` is skipped if unavailable; install reports it.
+**Mitigations:** path validation (absolute, no newlines, refuse `/`), `remove_path` restricted under `app_home`, manifest entries filtered for absolute/`..` (and hidden entries on uninstall), refusal to replace directories with files, manifest-driven owned-file pruning/removal (unrelated files preserved; a tree without a manifest preserves its existing files with a notice), atomic temp+rename writes/replacements for mod files/binary/manifest/keys/bar/layout/link with no backup creation, safe removal of owned legacy Flints backups without following symlinked directories, `herdr-app check` gate before declaring install success, unsupported upstream shapes fail without modifying targets. `herdr-app check` is skipped if unavailable; install reports it.
 
-**Residual risk:** Running install/uninstall with an intentionally wrong but valid `HERDR_APP_HOME`/`FLINTS_BIN_DIR` affects that location (owned files and owned legacy backups). Scripts require `cargo`/`node`/`herdr-app`; a malicious one in PATH is trusted. Uninstall restores `main` layout if `herdr-app status` reports `flints` and removes our owned files and owned legacy backups; unrelated leftovers remain intentionally.
+**Residual risk:** Running install/uninstall with an intentionally wrong but valid `HERDR_APP_HOME`/`FLINTS_BIN_DIR` affects that location (owned files and owned legacy backups). Scripts require `cargo`/`node`/`herdr-app`; a malicious one in PATH is trusted. Uninstall restores `main` layout if `herdr-app status` reports `flints`, removes manifest-listed owned files (preserving existing files when a tree has no manifest), and removes owned legacy backups; unrelated leftovers remain intentionally.
 
 ### 11. Solver report spoofing / social engineering
 

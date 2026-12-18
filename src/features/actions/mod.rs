@@ -410,17 +410,6 @@ fn pr_review_for(
     ))
 }
 
-// Repository-less wrapper retained for callers and tests.
-#[allow(dead_code)]
-pub fn pr_reply(
-    gh: &str,
-    thread_id: &str,
-    body_file: &Path,
-    apply: bool,
-) -> Result<Value, Failure> {
-    reply_impl(None, gh, thread_id, body_file, apply)
-}
-
 pub fn pr_reply_in(
     repo_dir: &Path,
     gh: &str,
@@ -429,11 +418,11 @@ pub fn pr_reply_in(
     apply: bool,
 ) -> Result<Value, Failure> {
     let slug = repo::resolve(repo_dir)?.slug();
-    reply_impl(Some(&slug), gh, thread_id, body_file, apply)
+    reply_impl(&slug, gh, thread_id, body_file, apply)
 }
 
 fn reply_impl(
-    slug: Option<&str>,
+    slug: &str,
     gh: &str,
     thread_id: &str,
     body_file: &Path,
@@ -442,9 +431,7 @@ fn reply_impl(
     let thread = validate_thread_id(thread_id)?;
     let body = read_body(body_file)?;
     let effect = if apply {
-        if let Some(slug) = slug {
-            validate_thread_repo(slug, gh, thread)?;
-        }
+        validate_thread_repo(slug, gh, thread)?;
         let response = graphql_request(
             gh,
             REPLY_QUERY,
@@ -460,11 +447,7 @@ fn reply_impl(
     } else {
         Effect::default()
     };
-    let mut extra = Vec::new();
-    if let Some(slug) = slug {
-        extra.push(("repo", string(slug)));
-    }
-    extra.push(("threadId", string(thread)));
+    let extra = vec![("repo", string(slug)), ("threadId", string(thread))];
     Ok(base_result(
         "pr.reply", apply, body_file, &body, extra, effect,
     ))
@@ -999,7 +982,14 @@ mod tests {
         assert_eq!(review.get_str("bodyPreview"), Some("Please fix\n"));
         assert!(review.get("url").is_none());
 
-        let reply = pr_reply("/nonexistent/herdr-flints/gh", "PRRT_1", &file.0, false).unwrap();
+        let reply = reply_impl(
+            "ada/herdr",
+            "/nonexistent/herdr-flints/gh",
+            "PRRT_1",
+            &file.0,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             keys_of(&reply),
             [
@@ -1012,6 +1002,7 @@ mod tests {
                 "bodyFile",
                 "bodyBytes",
                 "bodyPreview",
+                "repo",
                 "threadId",
                 "message",
                 "warnings",
@@ -1019,6 +1010,7 @@ mod tests {
             ]
         );
         assert_eq!(reply.get_str("action"), Some("pr.reply"));
+        assert_eq!(reply.get_str("repo"), Some("ada/herdr"));
         assert_eq!(reply.get_str("threadId"), Some("PRRT_1"));
         assert!(reply.get("url").is_none());
     }
@@ -1342,9 +1334,11 @@ mod tests {
         assert_eq!(bad_event.kind, "invalid_event");
 
         let body = TempFile::new("valid-thread-body", "hi");
-        let bad_thread = pr_reply("/nonexistent/gh", "   ", &body.0, false).unwrap_err();
+        let bad_thread =
+            reply_impl("ada/herdr", "/nonexistent/gh", "   ", &body.0, false).unwrap_err();
         assert_eq!(bad_thread.kind, "invalid_thread");
-        let spaced_thread = pr_reply("/nonexistent/gh", "PRRT 1", &body.0, false).unwrap_err();
+        let spaced_thread =
+            reply_impl("ada/herdr", "/nonexistent/gh", "PRRT 1", &body.0, false).unwrap_err();
         assert_eq!(spaced_thread.kind, "invalid_thread");
     }
 
@@ -1430,18 +1424,29 @@ mod tests {
     #[test]
     fn apply_pr_reply_sends_graphql_mutation_via_stdin_and_validates_response() {
         let file = TempFile::new("reply-body", "Thanks for the note");
+        let owned = "{\"data\":{\"node\":{\"pullRequest\":{\"repository\":{\"nameWithOwner\":\"ada/herdr\"}}}}}";
         let url = "https://github.com/ada/herdr/pull/7#discussion_r1";
         let gh = FakeGh::new(
             "actions-pr-reply",
-            &recording_script(&graphql_response(url)),
+            &reply_repo_script(owned, &graphql_response(url)),
         );
-        let value = pr_reply(gh.path.to_str().unwrap(), " PRRT_1 ", &file.0, true).unwrap();
+        let value = reply_impl(
+            "ada/herdr",
+            gh.path.to_str().unwrap(),
+            " PRRT_1 ",
+            &file.0,
+            true,
+        )
+        .unwrap();
         assert_eq!(value.get_bool("applied"), Some(true));
+        assert_eq!(value.get_str("repo"), Some("ada/herdr"));
         assert_eq!(value.get_str("threadId"), Some("PRRT_1"));
         assert_eq!(value.get_str("url"), Some(url));
         assert_eq!(value.get_str("urlSource"), Some("gh"));
+        let invocations = recorded_invocations(&gh);
+        assert_eq!(invocations.len(), 2);
         assert_eq!(
-            recorded_args(&gh),
+            invocations[1],
             ["api", "graphql", "--input", "-"].map(String::from)
         );
         let payload = Value::parse(&recorded_stdin(&gh)).unwrap();
@@ -1450,22 +1455,42 @@ mod tests {
         assert_eq!(variables.get_str("threadId"), Some("PRRT_1"));
         assert_eq!(variables.get_str("body"), Some("Thanks for the note"));
 
-        let empty = FakeGh::new("actions-pr-reply-empty", "#!/bin/sh\nexit 0\n");
-        let failure = pr_reply(empty.path.to_str().unwrap(), "PRRT_1", &file.0, true).unwrap_err();
+        let empty = FakeGh::new("actions-pr-reply-empty", &reply_repo_script(owned, ""));
+        let failure = reply_impl(
+            "ada/herdr",
+            empty.path.to_str().unwrap(),
+            "PRRT_1",
+            &file.0,
+            true,
+        )
+        .unwrap_err();
         assert_eq!(failure.kind, "gh_failed");
         assert_eq!(failure.message, "empty response");
 
-        let null = FakeGh::new("actions-pr-reply-null", "#!/bin/sh\nprintf 'null'\n");
-        let failure = pr_reply(null.path.to_str().unwrap(), "PRRT_1", &file.0, true).unwrap_err();
+        let null = FakeGh::new("actions-pr-reply-null", &reply_repo_script(owned, "null"));
+        let failure = reply_impl(
+            "ada/herdr",
+            null.path.to_str().unwrap(),
+            "PRRT_1",
+            &file.0,
+            true,
+        )
+        .unwrap_err();
         assert_eq!(failure.kind, "gh_failed");
         assert!(failure.message.contains("reply URL"), "{}", failure.message);
 
         let non_url = FakeGh::new(
             "actions-pr-reply-non-url",
-            &recording_script(&graphql_response("null")),
+            &reply_repo_script(owned, &graphql_response("null")),
         );
-        let failure =
-            pr_reply(non_url.path.to_str().unwrap(), "PRRT_1", &file.0, true).unwrap_err();
+        let failure = reply_impl(
+            "ada/herdr",
+            non_url.path.to_str().unwrap(),
+            "PRRT_1",
+            &file.0,
+            true,
+        )
+        .unwrap_err();
         assert_eq!(failure.kind, "gh_failed");
         assert!(
             failure.message.contains("valid reply URL"),
@@ -1475,10 +1500,19 @@ mod tests {
 
         let bad_url = FakeGh::new(
             "actions-pr-reply-bad-url",
-            &recording_script(&graphql_response("http://github.com/ada/herdr/pull/7")),
+            &reply_repo_script(
+                owned,
+                &graphql_response("http://github.com/ada/herdr/pull/7"),
+            ),
         );
-        let failure =
-            pr_reply(bad_url.path.to_str().unwrap(), "PRRT_1", &file.0, true).unwrap_err();
+        let failure = reply_impl(
+            "ada/herdr",
+            bad_url.path.to_str().unwrap(),
+            "PRRT_1",
+            &file.0,
+            true,
+        )
+        .unwrap_err();
         assert_eq!(failure.kind, "gh_failed");
         assert!(
             failure.message.contains("valid reply URL"),
@@ -1488,23 +1522,41 @@ mod tests {
 
         let errors = FakeGh::new(
             "actions-pr-reply-errors",
-            &recording_script(
+            &reply_repo_script(
+                owned,
                 "{\"data\":null,\"errors\":[{\"message\":\"Could not resolve thread\"}]}",
             ),
         );
-        let failure = pr_reply(errors.path.to_str().unwrap(), "PRRT_1", &file.0, true).unwrap_err();
+        let failure = reply_impl(
+            "ada/herdr",
+            errors.path.to_str().unwrap(),
+            "PRRT_1",
+            &file.0,
+            true,
+        )
+        .unwrap_err();
         assert_eq!(failure.kind, "gh_failed");
         assert_eq!(failure.message, "Could not resolve thread");
 
-        let junk = FakeGh::new("actions-pr-reply-junk", "#!/bin/sh\nprintf 'not json'\n");
-        let failure = pr_reply(junk.path.to_str().unwrap(), "PRRT_1", &file.0, true).unwrap_err();
+        let junk = FakeGh::new(
+            "actions-pr-reply-junk",
+            &reply_repo_script(owned, "not json"),
+        );
+        let failure = reply_impl(
+            "ada/herdr",
+            junk.path.to_str().unwrap(),
+            "PRRT_1",
+            &file.0,
+            true,
+        )
+        .unwrap_err();
         assert_eq!(failure.kind, "gh_failed");
         assert!(failure.message.contains("not JSON"), "{}", failure.message);
     }
 
     fn reply_repo_script(ownership: &str, mutation: &str) -> String {
         format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done >> \"$0.args\"\nprintf '%s\\n' '---' >> \"$0.args\"\ninput=$(cat)\ncase \"$input\" in\n  *addPullRequestReviewThreadReply*) printf '%s' '{mutation}' ;;\n  *) printf '%s' '{ownership}' ;;\nesac\n"
+            "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done >> \"$0.args\"\nprintf '%s\\n' '---' >> \"$0.args\"\ninput=$(cat)\ncase \"$input\" in\n  *addPullRequestReviewThreadReply*) printf '%s' \"$input\" > \"$0.stdin\"; printf '%s' '{mutation}' ;;\n  *) printf '%s' '{ownership}' ;;\nesac\n"
         )
     }
 
@@ -1518,7 +1570,7 @@ mod tests {
             &reply_repo_script(owned, &graphql_response(url)),
         );
         let value = reply_impl(
-            Some("ada/herdr"),
+            "ada/herdr",
             gh.path.to_str().unwrap(),
             "PRRT_1",
             &file.0,
@@ -1536,7 +1588,7 @@ mod tests {
             &reply_repo_script(other, &graphql_response(url)),
         );
         let failure = reply_impl(
-            Some("ada/herdr"),
+            "ada/herdr",
             mismatch.path.to_str().unwrap(),
             "PRRT_1",
             &file.0,
@@ -1552,7 +1604,7 @@ mod tests {
             &reply_repo_script("{\"data\":{\"node\":null}}", &graphql_response(url)),
         );
         let failure = reply_impl(
-            Some("ada/herdr"),
+            "ada/herdr",
             missing.path.to_str().unwrap(),
             "PRRT_1",
             &file.0,
@@ -1617,7 +1669,7 @@ mod tests {
         assert!(md.contains("- comment preview:"));
         assert_eq!(md.matches("Body text").count(), 1);
 
-        let reply = pr_reply("/nonexistent/gh", "PRRT_9", &file.0, false).unwrap();
+        let reply = reply_impl("ada/herdr", "/nonexistent/gh", "PRRT_9", &file.0, false).unwrap();
         let md = render_md(&reply);
         assert!(md.contains("## pr.reply — Dry run"));
         assert!(md.contains("- thread: PRRT_9"));

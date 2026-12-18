@@ -159,18 +159,6 @@ if [ -f "$old_manifest" ]; then
       fi
     fi
   done < "$old_manifest"
-else
-  for owned in core features icons lib views; do
-    owned_dir="$mod_dir/$owned"
-    [ -d "$owned_dir" ] || continue
-    while IFS= read -r stale; do
-      rel="${stale#"$mod_dir"/}"
-      if ! grep -Fqx -- "$rel" "$new_manifest"; then
-        rm -f -- "$stale"
-        echo "==> removed obsolete $stale"
-      fi
-    done < <(find "$owned_dir" -type f | LC_ALL=C sort)
-  done
 fi
 find "$mod_dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 

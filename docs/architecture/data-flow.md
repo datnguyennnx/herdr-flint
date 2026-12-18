@@ -66,13 +66,13 @@ flints context|solve <kind> <REF>
                 -> sections with provenance, sanitization, caps
                 -> apply token budget
             attaches brief AND taskBrief (same value)
-  -> context markdown: render_context_md() (brief-based preview)
+  -> context markdown: render_context_md() (requires brief; preview derived from brief sections)
      context JSON:     flints.context/v1 envelope
   -> solve: prompt::render(kind, ctx) -> flints.solve/v1 {prompt, brief, taskBrief, ...}
             solve markdown == prompt text
 ```
 
-The solve prompt is what an agent receives. It contains the user-instruction framing, a trust boundary, optional trusted repository guidance, untrusted root metadata and fenced description excerpt (1500 chars), related graph, fenced context brief sections, context limits/truncation receipt and warnings, fresh CLI commands, reply style (natural reply, `Proven commit: [<sha>](https://github.com/.../commit/<sha>)`, `Thank you a lot!`, optional Solver report template), and operating rules. It does not write to GitHub.
+The solve prompt is what an agent receives. It contains the user-instruction framing, a trust boundary, trusted repository guidance from the brief `repository-guidance` section (when present), untrusted root metadata and fenced description excerpt (1500 chars) from the `task` section, related graph from `related` sections, fenced context brief sections, context limits/truncation receipt and warnings, fresh CLI commands, reply style (natural reply, `Proven commit: [<sha>](https://github.com/.../commit/<sha>)`, `Thank you a lot!`, optional Solver report template), and operating rules. Prompt and context markdown render description, related, and section content from brief sections; a value without a brief renders no brief-derived content. It does not write to GitHub.
 
 References discovery (`problem/refs.rs`):
 
@@ -132,8 +132,9 @@ flints issue comment|close | pr comment|review|reply ... [--apply]
          gh issue close --reason completed|"not planned" (then optional comment call)
          gh pr review <--approve|--request-changes|--comment> --body-file -
          pr reply:
+           repo::resolve(cwd) -> slug (also for dry run; result includes repo)
            validate thread id (non-empty, no whitespace/control)
-           if repo known: GraphQL query node(id) ownership check
+           apply only: GraphQL query node(id) ownership check
              -> thread_not_found / thread_repo_mismatch
            GraphQL mutation addPullRequestReviewThreadReply via `gh api graphql --input -`
            requires returned comment URL to be a valid https://github.com URL
@@ -180,7 +181,7 @@ Notes:
 | CLI repo/gh failure | `{"ok":false,"error":"<kind>","message":"..."}` on stdout | exit 1; helper maps payload `ok:false` to `{ok:false,error,message}` with friendly text for known codes and secret redaction |
 | `gh`/`git` process | Rust `Failure` kinds (`gh_missing`, `gh_failed`, `timeout`, `auth`, `sso`, `permission_denied`, `rate_limited`, `network`, `not_found`, `graphql_error`, `cancelled`; repo: `not_git_repo`, `no_remote`, `not_github`, `git_missing`, `git_failed`) | JSON error envelope; helper may override messages for `auth`, `not_git_repo`, etc. |
 | helper exec failure | `{ok:false, error:"helper_missing"|"timeout"|"exec"|"parse", message}` | ENOENT/exit 127 -> `helper_missing`; timeout/exit 124 -> `timeout`; invalid JSON -> `parse` |
-| UI fetch failure | preserves cached/existing data and sets `stale:true`, `staleAt`, `error`; shows stale warning bar; first-load failure shows error + Retry | stale state blocks solve launches; poll backoff |
+| UI fetch failure | preserves cached/existing data and sets `stale:true` and `error`; shows stale warning bar; first-load failure shows error + Retry | stale state blocks solve launches; poll backoff |
 | UI target change | repository identity or item number mismatch | closes overlay / marks target lost ("The GitHub target changed; reopen this view.") |
 
 Secret redaction (`lib/helper.js`): strips ANSI, then redacts GitHub token prefixes, `github_pat_...`, Authorization/token/bearer/password/secret/api-key patterns, URL credentials, and env-style `*TOKEN*=` assignments; collapses whitespace and truncates to 400 chars. Rust clips first lines to 500 chars.

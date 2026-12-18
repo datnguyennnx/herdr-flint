@@ -7,7 +7,7 @@ import {
   segment, stateMessage,
 } from "../lib/ui.js";
 import { icon } from "../lib/github-ui.js";
-import { solveTargetKey, sameSolveTarget, targetFromItem } from "../core/state.js";
+import { sameSolveTarget, targetFromItem } from "../core/state.js";
 import { agentMenu, anchoredMenu, solveStatus } from "../features/solve/ui.js";
 
 function asObject(value) {
@@ -53,31 +53,19 @@ function itemTarget(item, kind, state) {
   }
 }
 
-function isSolveMenuActive(state, target, index) {
+function isSolveMenuActive(state, target) {
   if (!state || !state.solveMenuOpen || state.solveBusy) return false;
-  const selected = state.solveTarget;
-  if (selected && typeof selected === "object") {
-    return Boolean(target && sameSolveTarget(selected, target));
-  }
-  if (typeof selected === "string") {
-    return Boolean(target && solveTargetKey(target) === selected.trim());
-  }
-  if (typeof selected === "number") return selected === index;
-  return false;
+  return Boolean(target && sameSolveTarget(state.solveTarget, target));
 }
 
-function toggleSolveFor(actions, target, index, cx) {
-  if (target && typeof actions.toggleListSolveTarget === "function") {
-    return actions.toggleListSolveTarget(target, cx);
-  }
-  return actions.toggleListSolveMenu(index, cx);
+function toggleSolveFor(actions, target, cx) {
+  if (!target) return;
+  actions.toggleListSolveTarget(target, cx);
 }
 
-function solveFor(actions, target, index, agentKey, cx) {
-  if (target && typeof actions.solveListTarget === "function") {
-    return actions.solveListTarget(target, agentKey, cx);
-  }
-  return actions.solveListItem(index, agentKey, cx);
+function solveFor(actions, target, agentKey, cx) {
+  if (!target) return;
+  actions.solveListTarget(target, agentKey, cx);
 }
 
 function tabButton(c, actions, tab, label, active) {
@@ -173,7 +161,7 @@ function cardBody(c, title, meta) {
 }
 
 function solveChip(c, state, actions, index, item, kind, target, menu) {
-  const active = isSolveMenuActive(state, target, index);
+  const active = isSolveMenuActive(state, target);
   const label =
     kind === "pr"
       ? `Triage pull request #${item.number} with agent`
@@ -190,7 +178,7 @@ function solveChip(c, state, actions, index, item, kind, target, menu) {
     .focus((s) => s.bg(c.selected).border_color(c.accent))
     .on_click((event, cx) => {
       cx.stop_propagation();
-      toggleSolveFor(actions, target, index, cx);
+      toggleSolveFor(actions, target, cx);
     });
   return anchoredMenu(trigger, menu, {
     id: `flints-list-solve-popup-${index}`,
@@ -246,13 +234,12 @@ function rows(t, c, state, actions, items, isPr) {
         const item = safeItem(raw);
         const key = uniqueKey(isPr ? "pr" : "issue", item.number, index, seen);
         const target = itemTarget(item, kind, state);
-        const menu = isSolveMenuActive(state, target, index)
+        const menu = isSolveMenuActive(state, target)
           ? agentMenu(
               t,
               state,
-              (keyName, cx) => solveFor(actions, target, index, keyName, cx),
+              (keyName, cx) => solveFor(actions, target, keyName, cx),
               {
-                gh: false,
                 id: "flints-list-solve-menu-" + index,
                 actions,
                 lastAgentKey: state.solveLastAgentKey || null,
@@ -283,7 +270,7 @@ export function renderList({ theme: t, state, actions }) {
   const error = isPr ? state.prError : state.error;
   const loading = isPr ? state.prLoading : state.loading;
   const nodes = [header(c, state, actions, tab), hDivider(c)];
-  const status = solveStatus(t, state, { gh: false, actions });
+  const status = solveStatus(t, state, { actions });
   if (status) nodes.push(status);
   const hasItems = items.length > 0;
   if (hasItems) nodes.push(rows(t, c, state, actions, items, isPr));

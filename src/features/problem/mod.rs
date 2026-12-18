@@ -180,96 +180,9 @@ pub(crate) fn build_context(kind: &str, number: u64, snapshot: Value) -> Value {
 }
 
 pub fn render_context_md(v: &Value) -> String {
-    if let Some(brief) = brief::brief_of(v) {
-        return render_brief_context_md(v, brief);
-    }
-    render_legacy_context_md(v)
-}
-
-fn render_legacy_context_md(v: &Value) -> String {
-    let kind = v.get_str("kind").unwrap_or("issue");
-    let is_issue = kind != "pr";
-    let root = v.get("root").unwrap_or(v);
-    let repo = sanitize_inline(root.get_str("repo").unwrap_or(""), 200);
-    let number = root
-        .get_u64("number")
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "?".to_string());
-    let label = if is_issue { "Issue" } else { "PR" };
-    let mut out = String::new();
-    let _ = writeln!(out, "# Problem context — {label} {repo}#{number}\n");
-    let state = sanitize_inline(root.get_str("state").unwrap_or(""), 60);
-    let author = sanitize_inline(root.get_str("author").unwrap_or(""), 120);
-    let labels = labels_text(root);
-    let _ = writeln!(
-        out,
-        "- state: {}; author: {}; labels: {labels}",
-        or_unknown(&state),
-        or_unknown(&author)
-    );
-    if !is_issue {
-        let text_at = |key: &str, fallback: &'static str| {
-            let value = root.get_str(key).unwrap_or("");
-            if value.is_empty() {
-                fallback.to_string()
-            } else {
-                sanitize_inline(value, 120)
-            }
-        };
-        let _ = writeln!(
-            out,
-            "- branches: {} -> {}; review: {}; mergeable: {}",
-            text_at("headRefName", "?"),
-            text_at("baseRefName", "?"),
-            text_at("reviewDecision", "NONE"),
-            text_at("mergeable", "UNKNOWN")
-        );
-        let _ = writeln!(
-            out,
-            "- diff: +{} -{} ({} files)",
-            root.get_u64("additions").unwrap_or(0),
-            root.get_u64("deletions").unwrap_or(0),
-            root.get_u64("changedFiles").unwrap_or(0)
-        );
-    }
-    if let Some(url) = root
-        .get_str("url")
-        .filter(|url| !url.is_empty())
-        .map(|url| sanitize_inline(url, 500))
-        .filter(|url| !url.is_empty())
-    {
-        let _ = writeln!(out, "- url: {url}");
-    }
-    let _ = writeln!(out);
-    let body = root.get_str("body").unwrap_or("").trim();
-    let _ = writeln!(out, "## Description\n");
-    let subject_attr = sanitize_attr(&format!("{repo}#{number}"));
-    let _ = writeln!(
-        out,
-        "<untrusted source=\"github\" subject=\"{subject_attr}\">"
-    );
-    if body.is_empty() {
-        let _ = writeln!(out, "(no description)");
-    } else {
-        let sanitized = sanitize_untrusted(body);
-        let _ = writeln!(out, "{}", quote_untrusted(&sanitized));
-    }
-    let _ = writeln!(out, "</untrusted>\n");
-    let _ = writeln!(out, "## Related\n");
-    let references = v.get("references").and_then(Value::as_arr).unwrap_or(&[]);
-    if references.is_empty() {
-        let _ = writeln!(out, "No linked references detected.");
-    } else {
-        for item in references {
-            let _ = writeln!(out, "{}", ref_line(item, &repo));
-        }
-    }
-    if let Some(counts) = v.get("referenceCounts") {
-        let _ = writeln!(out, "\n{}", counts_line(counts, references.len()));
-    }
-    let _ = writeln!(out, "\n## Query\n");
-    push_query_lines(&mut out, is_issue, &number);
-    out
+    brief::brief_of(v)
+        .map(|brief| render_brief_context_md(v, brief))
+        .unwrap_or_default()
 }
 
 fn render_brief_context_md(v: &Value, brief: &Value) -> String {
@@ -948,19 +861,22 @@ fn ref_line(item: &Value, root_repo: &str) -> String {
 mod tests {
     use super::*;
 
-    const CONTEXT_FIXTURE: &str = r#"{
-      "schemaVersion":"flints.context/v1","kind":"issue",
+    const SNAPSHOT_FIXTURE: &str = r#"{
+      "schemaVersion":"flints.issue/v1","kind":"issue",
       "workspace":{"root":"/w/herdr","owner":"ada","repo":"herdr"},
-      "root":{"kind":"issue","repo":"ada/herdr","number":7,"title":"Fix crash","url":"https://github.com/ada/herdr/issues/7","state":"OPEN","author":"ada","labels":[{"name":"bug"}],"body":"It crashes on start.","bodyTruncated":false,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","counts":{"comments":1,"reviews":0,"threadsTotal":0,"threadsUnresolved":0,"commits":0,"files":0,"checks":0}},
+      "subject":{"repo":"ada/herdr","number":7,"title":"Fix crash","url":"https://github.com/ada/herdr/issues/7","state":"OPEN","author":"ada","labels":[{"name":"bug"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"},
+      "issue":{"body":"It crashes on start."},
+      "conversation":{"comments":[],"reviews":[],"timeline":[]},
+      "threads":[],"commits":[],"checks":[],"links":{},
       "references":[{"kind":"pr","repo":"ada/herdr","number":9,"url":"https://github.com/ada/herdr/pull/9","title":"Fix crash","state":"OPEN","isDraft":false,"author":"bob","labels":[],"updatedAt":"2026-01-03T00:00:00Z","additions":14,"deletions":3,"changedFiles":2,"reviewDecision":"APPROVED","mergeable":"MERGEABLE","headRefName":"fix","baseRefName":"main","relations":[{"type":"linked-pull-request","source":"links"}],"relation":"linked-pull-request","source":"links"}],
-      "referenceCounts":{"total":1,"issues":0,"prs":1,"truncated":false},
-      "capabilities":{"read":true,"write":true}
+      "referenceCounts":{"total":1,"issues":0,"prs":1,"truncated":false}
     }"#;
 
     #[test]
     fn render_context_md_summarizes_root_and_related() {
-        let value = Value::parse(CONTEXT_FIXTURE).unwrap();
-        let md = render_context_md(&value);
+        let snapshot = Value::parse(SNAPSHOT_FIXTURE).unwrap();
+        let ctx = build_context("issue", 7, snapshot);
+        let md = render_context_md(&ctx);
         assert!(md.starts_with("# Problem context — Issue ada/herdr#7"));
         assert!(md.contains("state: OPEN"));
         assert!(md.contains("It crashes on start."));
@@ -973,10 +889,10 @@ mod tests {
 
     #[test]
     fn render_context_md_handles_empty_and_missing_fields() {
-        let empty = Value::parse("{}").unwrap();
+        let empty = build_context("issue", 0, Value::parse("{}").unwrap());
         let md = render_context_md(&empty);
         assert!(md.contains("No linked references detected."));
-        let null = Value::parse("null").unwrap();
+        let null = build_context("issue", 0, Value::parse("null").unwrap());
         assert!(!render_context_md(&null).is_empty());
     }
 

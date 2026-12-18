@@ -270,10 +270,10 @@ test("theme tokens keep legacy keys and fix borders and surface contrast", () =>
   assert.ok(theme.contrast(c.muted, c.bg) >= 3.5);
   assert.ok(theme.contrast(c.muted, c.surface) >= 3.5);
   assert.ok(theme.contrast(c.dim, c.surface) >= 3);
-  assert.equal(theme.themeTokens, theme.tokens);
   assert.equal(theme.labelColors("ff0000", c).bg, "#ff0000");
-  assert.equal(theme.statusColors(SAMPLE_THEME).open, c.success);
   assert.equal(theme.diffColors(SAMPLE_THEME).additionBg, c.additionBg);
+  assert.equal(theme.diffColors(SAMPLE_THEME).hunkText, c.info);
+  assert.equal(theme.tokens(SAMPLE_THEME).success, c.success);
 });
 
 test("theme tokens preserve alpha parsing and composite translucent overlays", () => {

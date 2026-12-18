@@ -2,12 +2,6 @@ use crate::jsonval::{arr, obj, string, Value};
 use crate::repo::{Failure, Repo};
 use std::path::Path;
 
-// Full-file listing with patches retained for callers and tests.
-#[allow(dead_code)]
-pub fn files(repo: &Repo, gh: &str, number: u64) -> Result<Value, Failure> {
-    Ok(arr(fetch_files(repo, gh, number)?))
-}
-
 pub fn files_summary(repo: &Repo, gh: &str, number: u64) -> Result<Value, Failure> {
     let items = fetch_files(repo, gh, number)?;
     Ok(arr(items.into_iter().map(without_patch).collect()))
@@ -325,12 +319,14 @@ mod tests {
     }
 
     #[test]
-    fn files_returns_the_parsed_array() {
+    fn files_summary_returns_the_parsed_array_without_patches() {
         let gh = fake_gh("diff-files");
         let repo = repo::sample();
-        let value = retry_exec_text_busy(|| files(&repo, gh.path.to_str().unwrap(), 12)).unwrap();
+        let value =
+            retry_exec_text_busy(|| files_summary(&repo, gh.path.to_str().unwrap(), 12)).unwrap();
         let items = value.as_arr().unwrap();
         assert_eq!(items.len(), 3);
+        assert!(items.iter().all(|item| item.get("patch").is_none()));
     }
 
     #[test]
@@ -444,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn files_summary_omits_patches_but_files_keeps_them() {
+    fn files_summary_omits_patches_but_show_keeps_them() {
         let gh = fake_gh("diff-files-summary");
         let repo = repo::sample();
         let gh_path = gh.path.to_str().unwrap();
@@ -454,8 +450,10 @@ mod tests {
             .unwrap()
             .iter()
             .all(|item| item.get("patch").is_none()));
-        let full = retry_exec_text_busy(|| files(&repo, gh_path, 12)).unwrap();
-        assert!(full.as_arr().unwrap()[0].get("patch").is_some());
+        let full = retry_exec_text_busy(|| show_repo(&repo, gh_path, 12, None)).unwrap();
+        assert!(full.get("files").unwrap().as_arr().unwrap()[0]
+            .get("patch")
+            .is_some());
     }
 
     #[test]

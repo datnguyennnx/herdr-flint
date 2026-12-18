@@ -32,12 +32,7 @@ function normalizeRefNumber(value) {
 }
 
 function listCall(limit, options) {
-  const opts = optionsOf(options);
-  if (limit && typeof limit === "object" && !Array.isArray(limit)) {
-    const merged = { ...limit, ...opts };
-    return { limit: normalizeLimit(limit.limit ?? 30), options: merged };
-  }
-  return { limit: normalizeLimit(limit), options: opts };
+  return { limit: normalizeLimit(limit), options: optionsOf(options) };
 }
 
 export async function fetchIssueList(cwd, limit = 30, options = {}) {

@@ -3,8 +3,6 @@ app/mods/herdr-flints/bin/
 herdr-shot.png
 .DS_Store
 node_modules/
-*.bak
-*.bak-*
 npm-debug.log*
 .worktrees/
 app/mods/herdr-flints/gpui-kit.d.ts

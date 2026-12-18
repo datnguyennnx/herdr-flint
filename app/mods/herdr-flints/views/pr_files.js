@@ -252,7 +252,7 @@ function fileCard(rawFile, c, diff, index) {
   return card(c).id(`pr-file-${index}`).children(children);
 }
 
-export function renderFilesTab({ theme, state, actions: _actions }) {
+export function renderFilesTab({ theme, state }) {
   const c = tokens(theme);
   const d = diffColors(theme);
   const files = Array.isArray(state?.files)

@@ -15,17 +15,13 @@ const READ_JOIN_MS: u64 = 2_000;
 pub struct GhError {
     pub kind: &'static str,
     pub message: String,
-    // Public error classification surface read by tests.
-    #[allow(dead_code)]
-    pub category: &'static str,
 }
 
 impl GhError {
-    fn new(kind: &'static str, category: &'static str, message: impl Into<String>) -> Self {
+    fn new(kind: &'static str, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
-            category,
         }
     }
 }
@@ -48,7 +44,6 @@ fn run_with_timeout(gh: &Path, args: &[String], timeout: Duration) -> Result<Str
     match execute(gh, args, timeout)? {
         ProcessResult::TimedOut => Err(GhError::new(
             "timeout",
-            "timeout",
             format!(
                 "gh timed out after {}ms and was killed",
                 timeout.as_millis()
@@ -64,7 +59,7 @@ fn run_with_timeout(gh: &Path, args: &[String], timeout: Duration) -> Result<Str
             let stderr = String::from_utf8_lossy(&stderr).into_owned();
             if success {
                 if let Some(message) = graphql_errors(&stdout).or_else(|| graphql_errors(&stderr)) {
-                    return Err(GhError::new("graphql_error", "graphql_error", message));
+                    return Err(GhError::new("graphql_error", message));
                 }
                 Ok(stdout)
             } else {
@@ -88,14 +83,12 @@ fn execute(gh: &Path, args: &[String], timeout: Duration) -> Result<ProcessResul
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(GhError::new(
                 "gh_missing",
-                "process_error",
                 format!("`{}` was not found; install the GitHub CLI", gh.display()),
             ))
         }
         Err(error) => {
             return Err(GhError::new(
                 "gh_failed",
-                "process_error",
                 clip(
                     first_line(&error.to_string()).unwrap_or("gh could not be started"),
                     500,
@@ -142,7 +135,6 @@ fn execute(gh: &Path, args: &[String], timeout: Duration) -> Result<ProcessResul
                 let _ = child.wait();
                 return Err(GhError::new(
                     "gh_failed",
-                    "process_error",
                     format!("could not wait for gh: {error}"),
                 ));
             }
@@ -185,10 +177,10 @@ fn read_bounded(mut reader: impl Read) -> (Vec<u8>, bool) {
 
 fn classify_failure(code: Option<i32>, stderr: &str, stdout: &str) -> GhError {
     if code == Some(4) {
-        return GhError::new("auth", "authentication", "Run gh auth login");
+        return GhError::new("auth", "Run gh auth login");
     }
     if let Some(message) = graphql_errors(stderr).or_else(|| graphql_errors(stdout)) {
-        return GhError::new("graphql_error", "graphql_error", message);
+        return GhError::new("graphql_error", message);
     }
     let combined = if stderr.trim().is_empty() {
         stdout.to_string()
@@ -215,13 +207,12 @@ fn classify_failure(code: Option<i32>, stderr: &str, stdout: &str) -> GhError {
         } else {
             format!("GitHub rate limit exceeded{hint}: {detail}")
         };
-        return GhError::new("rate_limited", "rate_limited", message);
+        return GhError::new("rate_limited", message);
     }
     if contains_word(&lower, "sso")
         || contains_any(&lower, &["saml", "single sign-on", "single sign on"])
     {
         return GhError::new(
-            "sso",
             "sso",
             first_or(&detail, "GitHub SSO authorization is required"),
         );
@@ -240,11 +231,7 @@ fn classify_failure(code: Option<i32>, stderr: &str, stdout: &str) -> GhError {
             "token expired",
         ],
     ) {
-        return GhError::new(
-            "auth",
-            "authentication",
-            first_or(&detail, "Run gh auth login"),
-        );
+        return GhError::new("auth", first_or(&detail, "Run gh auth login"));
     }
     if contains_any(
         &lower,
@@ -259,7 +246,6 @@ fn classify_failure(code: Option<i32>, stderr: &str, stdout: &str) -> GhError {
         ],
     ) {
         return GhError::new(
-            "permission_denied",
             "permission_denied",
             first_or(&detail, "GitHub permission denied"),
         );
@@ -281,7 +267,7 @@ fn classify_failure(code: Option<i32>, stderr: &str, stdout: &str) -> GhError {
             "failed to connect",
         ],
     ) {
-        return GhError::new("network", "network", first_or(&detail, "gh network error"));
+        return GhError::new("network", first_or(&detail, "gh network error"));
     }
     if contains_any(
         &lower,
@@ -292,25 +278,16 @@ fn classify_failure(code: Option<i32>, stderr: &str, stdout: &str) -> GhError {
             "does not exist",
         ],
     ) {
-        return GhError::new(
-            "not_found",
-            "not_found",
-            first_or(&detail, "GitHub resource not found"),
-        );
+        return GhError::new("not_found", first_or(&detail, "GitHub resource not found"));
     }
     if lower.contains("graphql") && lower.contains("error") {
-        return GhError::new(
-            "graphql_error",
-            "graphql_error",
-            first_or(&detail, "GraphQL error"),
-        );
+        return GhError::new("graphql_error", first_or(&detail, "GraphQL error"));
     }
     if code.is_none() || code == Some(130) {
-        return GhError::new("cancelled", "cancelled", "gh was cancelled");
+        return GhError::new("cancelled", "gh was cancelled");
     }
     GhError::new(
         "gh_failed",
-        "process_error",
         first_or(&detail, "gh exited with a non-zero status"),
     )
 }
@@ -447,14 +424,10 @@ pub fn graphql(gh: impl AsRef<Path>, query: &str, jq: &str) -> Result<String, Gh
     let stdout = run(gh.as_ref(), &args)?;
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
-        return Err(GhError::new(
-            "gh_failed",
-            "invalid_response",
-            "empty response",
-        ));
+        return Err(GhError::new("gh_failed", "empty response"));
     }
     if let Some(message) = graphql_errors(trimmed) {
-        return Err(GhError::new("graphql_error", "graphql_error", message));
+        return Err(GhError::new("graphql_error", message));
     }
     Ok(trimmed.to_string())
 }
@@ -470,14 +443,12 @@ pub fn api_pages(gh: impl AsRef<Path>, endpoint: &str) -> Result<String, GhError
     let value = Value::parse(&stdout).map_err(|error| {
         GhError::new(
             "gh_failed",
-            "invalid_response",
             format!("gh returned output that is not JSON: {error}"),
         )
     })?;
     let Value::Arr(items) = value else {
         return Err(GhError::new(
             "gh_failed",
-            "invalid_response",
             "gh returned output that is not a JSON array",
         ));
     };
@@ -499,7 +470,6 @@ fn shape(gh: &Path, args: &[String], opening: char) -> Result<String, GhError> {
     } else {
         Err(GhError::new(
             "gh_failed",
-            "invalid_response",
             "gh returned output that is not JSON",
         ))
     }
@@ -697,10 +667,14 @@ mod tests {
         );
         let failure = api_pages(&object.path, "repos/o/r/issues").unwrap_err();
         assert_eq!(failure.kind, "gh_failed");
+        assert_eq!(
+            failure.message,
+            "gh returned output that is not a JSON array"
+        );
         let junk = FakeGh::new("api-pages-bad-json", "#!/bin/sh\necho 'not json'\n");
         let failure = api_pages(&junk.path, "repos/o/r/issues").unwrap_err();
         assert_eq!(failure.kind, "gh_failed");
-        assert_eq!(failure.category, "invalid_response");
+        assert!(failure.message.contains("not JSON"), "{}", failure.message);
     }
 
     #[test]
@@ -709,7 +683,6 @@ mod tests {
         let started = std::time::Instant::now();
         let failure = run_with_timeout(&gh.path, &args(), Duration::from_millis(120)).unwrap_err();
         assert_eq!(failure.kind, "timeout");
-        assert_eq!(failure.category, "timeout");
         assert!(failure.message.contains("timed out"), "{}", failure.message);
         assert!(started.elapsed() < Duration::from_secs(3));
     }
@@ -749,50 +722,42 @@ mod tests {
                 "network",
                 "#!/bin/sh\necho 'dial tcp: lookup api.github.com: no such host' >&2\nexit 1\n",
                 "network",
-                "network",
             ),
             (
                 "rate",
                 "#!/bin/sh\necho 'HTTP 403: API rate limit exceeded (Retry-After: 60)' >&2\nexit 1\n",
-                "rate_limited",
                 "rate_limited",
             ),
             (
                 "sso",
                 "#!/bin/sh\necho 'Resource protected by organization SAML enforcement' >&2\nexit 1\n",
                 "sso",
-                "sso",
             ),
             (
                 "perm",
                 "#!/bin/sh\necho 'HTTP 403: Resource not accessible by integration' >&2\nexit 1\n",
-                "permission_denied",
                 "permission_denied",
             ),
             (
                 "notfound",
                 "#!/bin/sh\necho 'HTTP 404: Not Found' >&2\nexit 1\n",
                 "not_found",
-                "not_found",
             ),
             (
                 "auth401",
                 "#!/bin/sh\necho 'HTTP 401: Bad credentials' >&2\nexit 1\n",
                 "auth",
-                "authentication",
             ),
             (
                 "graphql",
                 "#!/bin/sh\necho '{\"errors\":[{\"message\":\"boom\"}]}'\nexit 1\n",
                 "graphql_error",
-                "graphql_error",
             ),
         ];
-        for (name, script, kind, category) in cases {
+        for (name, script, kind) in cases {
             let gh = FakeGh::new(name, script);
             let failure = run(&gh.path, &args()).unwrap_err();
             assert_eq!(failure.kind, kind, "{name}: {}", failure.message);
-            assert_eq!(failure.category, category, "{name}");
             assert!(!failure.message.is_empty(), "{name}");
         }
     }
@@ -821,7 +786,6 @@ mod tests {
         );
         let failure = graphql(&gh.path, "{viewer{login}}", ".data").unwrap_err();
         assert_eq!(failure.kind, "graphql_error");
-        assert_eq!(failure.category, "graphql_error");
         assert!(
             failure.message.contains("field failed"),
             "{}",
@@ -834,6 +798,5 @@ mod tests {
         let gh = FakeGh::new("cancelled", "#!/bin/sh\nkill -TERM $$\n");
         let failure = run(&gh.path, &args()).unwrap_err();
         assert_eq!(failure.kind, "cancelled");
-        assert_eq!(failure.category, "cancelled");
     }
 }

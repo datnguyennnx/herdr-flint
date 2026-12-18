@@ -11,7 +11,7 @@ import {
 import { viewProps, resolveCwd, isOwnPaneFocused, isPaneInActiveTab } from "./core/context.js";
 import {
   listState, issueDetailState, prDetailState, makeSolveTarget, targetFromItem,
-  sameSolveTarget, sameRepoIdentity, normalizeRepoInfo, parseSolveTargetKey, isClosedItem,
+  sameSolveTarget, sameRepoIdentity, normalizeRepoInfo, isClosedItem,
 } from "./core/state.js";
 import { createActions, parseTrustedUrl, trustedHostsFromSettings } from "./core/actions.js";
 import {
@@ -211,8 +211,8 @@ export default class FlintsPanel extends View {
       const stale = Boolean(cached) || this.listLoaded[flag];
       this.setState(
         isPrs
-          ? { prLoading: false, prError: NO_PANE, stale, staleAt: stale ? Date.now() : null }
-          : { loading: false, error: NO_PANE, stale, staleAt: stale ? Date.now() : null },
+          ? { prLoading: false, prError: NO_PANE, stale }
+          : { loading: false, error: NO_PANE, stale },
         cx,
       );
       return;
@@ -269,8 +269,8 @@ export default class FlintsPanel extends View {
       if (!preserve) {
         this.setState(
           isPrs
-            ? { prLoading: false, prError: error, prItems: [], stale: false, staleAt: null }
-            : { loading: false, error, items: [], stale: false, staleAt: null },
+            ? { prLoading: false, prError: error, prItems: [], stale: false }
+            : { loading: false, error, items: [], stale: false },
         );
         this.recordLoadOutcome(false);
         return;
@@ -279,8 +279,8 @@ export default class FlintsPanel extends View {
       const selected = Math.min(this.state.selected, Math.max((items?.length || 0) - 1, 0));
       this.setState(
         isPrs
-          ? { prLoading: false, prError: error, selected, stale: true, staleAt: now }
-          : { loading: false, error, selected, stale: true, staleAt: now },
+          ? { prLoading: false, prError: error, selected, stale: true }
+          : { loading: false, error, selected, stale: true },
       );
       this.recordLoadOutcome(false);
       return;
@@ -296,12 +296,12 @@ export default class FlintsPanel extends View {
     if (isPrs) {
       this.setState({
         prLoading: false, prError: null, repo, prItems: items, selected, ...solve,
-        stale: false, staleAt: null, lastUpdatedAt: now,
+        stale: false,
       });
     } else {
       this.setState({
         loading: false, error: null, repo, items, selected, ...solve,
-        stale: false, staleAt: null, lastUpdatedAt: now,
+        stale: false,
       });
     }
     this.listLoaded[flag] = true;
@@ -322,12 +322,12 @@ export default class FlintsPanel extends View {
     if (isPrs) {
       this.setState({
         prLoading: false, prError: null, repo, prItems: items, selected, ...solve,
-        stale: false, staleAt: null,
+        stale: false,
       });
     } else {
       this.setState({
         loading: false, error: null, repo, items, selected, ...solve,
-        stale: false, staleAt: null,
+        stale: false,
       });
     }
     this.listLoaded[flag] = true;
@@ -370,7 +370,7 @@ export default class FlintsPanel extends View {
         ? MISSING_CWD
         : isPr ? "This pane lost its PR number." : "This pane lost its issue number.";
       const stale = Boolean(this.state.issue || this.state.pr) || this.detailLoaded;
-      this.setState({ loading: false, error, stale, staleAt: stale ? Date.now() : null }, cx);
+      this.setState({ loading: false, error, stale }, cx);
       return;
     }
     const existing = Boolean(cached) || this.detailLoaded || Boolean(this.state.issue || this.state.pr);
@@ -403,7 +403,7 @@ export default class FlintsPanel extends View {
     const p = viewProps();
     this.setState({
       solveMenuOpen: false, solveTarget: null, loading: false,
-      error: message, stale: true, staleAt: Date.now(),
+      error: message, stale: true,
     });
     if (p.overlay) {
       try { closeOverlay(p.overlay); } catch {}
@@ -416,7 +416,7 @@ export default class FlintsPanel extends View {
       ? Boolean(this.state.pr) || this.detailLoaded
       : Boolean(this.state.issue) || this.detailLoaded;
     this.setState({
-      loading: false, error: message, stale: hasData, staleAt: hasData ? Date.now() : null,
+      loading: false, error: message, stale: hasData,
       ...(hasData ? {} : isPr
         ? { pr: null, files: [], prepared: null, references: [], report: null }
         : { issue: null, blocks: [], codeStates: [], comments: [], references: [], report: null }),
@@ -431,8 +431,8 @@ export default class FlintsPanel extends View {
     if (fp !== null) this.prFingerprint = fp;
     this.detailLoaded = true;
     this.setState({
-      loading: false, error: null, stale: false, staleAt: null,
-      ...(fresh ? { lastUpdatedAt: now } : {}), repo, pr, files, references, report, prepared,
+      loading: false, error: null, stale: false,
+      repo, pr, files, references, report, prepared,
     });
     const cacheKey = cwd ? detailCacheKey("pr", cwd, this.number, repo) : key;
     if (fresh && pr && cache && cacheKey) {
@@ -449,8 +449,8 @@ export default class FlintsPanel extends View {
     if (fp !== null) this.issueFingerprint = fp;
     this.detailLoaded = true;
     this.setState({
-      loading: false, error: null, stale: false, staleAt: null,
-      ...(fresh ? { lastUpdatedAt: now } : {}), repo, issue, comments, references, report, ...content,
+      loading: false, error: null, stale: false,
+      repo, issue, comments, references, report, ...content,
     });
     const cacheKey = cwd ? detailCacheKey("issue", cwd, this.number, repo) : key;
     if (fresh && issue && cache && cacheKey) {
@@ -567,17 +567,7 @@ export default class FlintsPanel extends View {
   }
 
   resolveSolveTarget(ref, { requireOpen = true, requireFresh = true } = {}) {
-    let target = null;
-    if (ref && typeof ref === "object") target = makeSolveTarget(ref);
-    else if (typeof ref === "string") target = parseSolveTargetKey(ref);
-    if (!target && !this.isDetail && Number.isInteger(ref) && ref >= 0) {
-      const item = this.activeItems()[ref];
-      if (item) target = this.solveTargetFor(item, this.state.tab === "prs" ? "pr" : "issue");
-    }
-    if (!target && this.isDetail) {
-      const kind = this.isPr ? "pr" : "issue";
-      target = targetFromItem(kind === "pr" ? this.state.pr : this.state.issue, kind, this.state.repo);
-    }
+    const target = ref && typeof ref === "object" ? makeSolveTarget(ref) : null;
     if (!target) return { ok: false, error: "Target is no longer available." };
     if (requireFresh && this.state.stale) return { ok: false, error: STALE_DATA, target };
     const repo = normalizeRepoInfo(this.state.repo);
@@ -614,31 +604,12 @@ export default class FlintsPanel extends View {
     return { ok: true, target, item, repo, folder, kind, number: target.number };
   }
 
-  open(indexOrTarget, cx) {
+  open(index, cx) {
     if (this.opening) return;
-    let index = indexOrTarget;
-    let item = null;
-    if (typeof indexOrTarget === "string") {
-      const target = parseSolveTargetKey(indexOrTarget);
-      if (target) return this.open(target, cx);
-    } else if (indexOrTarget && typeof indexOrTarget === "object") {
-      const resolution = this.resolveSolveTarget(indexOrTarget, {
-        requireOpen: false, requireFresh: false,
-      });
-      if (!resolution.ok) return this.fail(new Error(resolution.error), cx);
-      item = resolution.item;
-      index = this.activeItems().indexOf(item);
-      if (index < 0) item = null;
-    } else {
-      item = this.activeItems()[indexOrTarget];
-    }
+    const item = Number.isInteger(index) && index >= 0 ? this.activeItems()[index] : null;
     if (!item) return;
     this.setState({ selected: index }, cx);
     this.openSelected(item, cx);
-  }
-
-  openTarget(target, cx) {
-    return this.open(target, cx);
   }
 
   async focusRightmost(cx) {
@@ -683,7 +654,7 @@ export default class FlintsPanel extends View {
         notifyCx(spawned);
       }
     };
-    try { this.openTask = cx.spawn(runOpen); } catch (err) {
+    try { cx.spawn(runOpen); } catch (err) {
       this.opening = false;
       this.fail(err, cx);
     }
@@ -817,17 +788,17 @@ export default class FlintsPanel extends View {
     if (open) this.refreshSolveAgentsIfNeeded(cx);
   }
 
-  toggleListSolveMenu(indexOrTarget, cx) {
+  toggleListSolveTarget(target, cx) {
     if (this.state.solveBusy) return;
-    const resolution = this.resolveSolveTarget(indexOrTarget, { requireOpen: true, requireFresh: false });
+    const resolution = this.resolveSolveTarget(target, { requireOpen: true, requireFresh: false });
     if (!resolution.ok) return this.solveFailure(resolution.error, cx);
-    const target = resolution.target;
-    const open = !(this.state.solveMenuOpen && sameSolveTarget(this.state.solveTarget, target));
+    const resolvedTarget = resolution.target;
+    const open = !(this.state.solveMenuOpen && sameSolveTarget(this.state.solveTarget, resolvedTarget));
     const cached = getCachedSolveAgents();
     const agents = cached || this.state.solveAgents || [];
     this.setState(
       {
-        solveMenuOpen: open, solveTarget: open ? target : null, solveAgents: agents,
+        solveMenuOpen: open, solveTarget: open ? resolvedTarget : null, solveAgents: agents,
         solveAgentsLoaded: this.state.solveAgentsLoaded || Boolean(cached),
         solveAgentsError: getSolveAgentsError(),
         solveLastAgentKey: getLastSolveAgentKey() || this.state.solveLastAgentKey || null,
@@ -837,9 +808,9 @@ export default class FlintsPanel extends View {
     if (open) this.refreshSolveAgentsIfNeeded(cx);
   }
 
-  solveListItem(indexOrTarget, agentKey, cx) {
+  solveListTarget(target, agentKey, cx) {
     if (this.state.solveBusy) return;
-    const resolution = this.resolveSolveTarget(indexOrTarget, { requireOpen: true, requireFresh: true });
+    const resolution = this.resolveSolveTarget(target, { requireOpen: true, requireFresh: true });
     if (!resolution.ok) return this.solveFailure(resolution.error, cx);
     this.beginSolve(cx, resolution, agentKey, "list");
   }
@@ -882,11 +853,10 @@ export default class FlintsPanel extends View {
         });
         if (!launched || typeof launched !== "object") throw new Error("Invalid launch result.");
         const classified = classifySolveResult(launched);
-        const ok =
-          launched.ok === true || (launched.ok !== false && classified === SOLVE_STATUS.STARTED);
+        const ok = launched.ok === true;
         const result = {
           ok,
-          status: typeof launched.status === "string" && launched.status ? launched.status : classified,
+          status: classified,
           message: typeof launched.message === "string" ? launched.message : "",
           degraded: launched.degraded === true,
           cause: launched.cause ?? null,
@@ -898,7 +868,7 @@ export default class FlintsPanel extends View {
         if (lastKey) this.setState({ solveLastAgentKey: lastKey });
         outcome.result = result;
         const fallback =
-          result.degraded || classified === SOLVE_STATUS.CLIPBOARD_FALLBACK || launched.mode === "clipboard";
+          result.degraded || classified === SOLVE_STATUS.CLIPBOARD_FALLBACK;
         if (fallback) {
           outcome.note = result.message || "Copied solve command to clipboard — paste it into your agent CLI";
           if (!result.message) result.message = outcome.note;
@@ -934,7 +904,7 @@ export default class FlintsPanel extends View {
         notifyCx(spawned);
       }
     };
-    try { this.solveTask = cx.spawn(runSolve); } catch (err) {
+    try { cx.spawn(runSolve); } catch (err) {
       this.finishSolve({ result: null, note: null, warning: null, error: errorText(err) });
       notifyCx(cx);
     }
@@ -955,8 +925,8 @@ export default class FlintsPanel extends View {
     this.beginSolve(cx, resolution, agentKey, "detail");
   }
 
-  actions(t) {
-    const actions = createActions(this, t);
+  actions() {
+    const actions = createActions(this);
     return {
       ...actions,
       rescanSolveAgents: (cx) => this.rescanSolveAgents(cx),
@@ -980,7 +950,7 @@ export default class FlintsPanel extends View {
     const t = theme();
     const c = tokens(t);
     const state = this.state;
-    const frame = { theme: t, state, actions: this.actions(t), mode: viewProps().mode };
+    const frame = { theme: t, state, actions: this.actions(), mode: viewProps().mode };
     if (this.isDetail) {
       const detail = this.isPrKind ? renderPrDetail(frame) : renderDetail(frame);
       const children = [];

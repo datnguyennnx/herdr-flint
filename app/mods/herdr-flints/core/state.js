@@ -43,36 +43,31 @@ export function makeSolveTarget({ host, owner, repo, kind, number } = {}) {
   return Object.freeze({ host: h, owner: o, repo: r, kind: k, number: n });
 }
 
-export function solveTargetKey(target) {
-  if (!target || typeof target !== "object") return "";
+function targetIdentity(target) {
+  if (!target || typeof target !== "object") return null;
   const owner = typeof target.owner === "string" ? target.owner.trim().toLowerCase() : "";
   const repo = typeof target.repo === "string" ? target.repo.trim().toLowerCase() : "";
   const kind = target.kind === "pr" || target.kind === "issue" ? target.kind : "";
   const number = numberValue(target.number);
-  if (!owner || !repo || !kind || number === null) return "";
+  if (!owner || !repo || !kind || number === null) return null;
   const host =
     typeof target.host === "string" && target.host.trim()
       ? target.host.trim().toLowerCase()
       : GITHUB_HOST;
-  return `${host}/${owner}/${repo}#${kind}${number}`;
+  return { host, owner, repo, kind, number };
 }
 
 export function sameSolveTarget(a, b) {
-  const key = solveTargetKey(a);
-  return Boolean(key) && key === solveTargetKey(b);
-}
-
-export function parseSolveTargetKey(key) {
-  if (typeof key !== "string") return null;
-  const m = /^([^/]+)\/([^/]+)\/([^#]+)#(issue|pr)(\d+)$/.exec(key.trim());
-  if (!m) return null;
-  return makeSolveTarget({
-    host: m[1],
-    owner: m[2],
-    repo: m[3],
-    kind: m[4],
-    number: Number(m[5]),
-  });
+  const left = targetIdentity(a);
+  const right = targetIdentity(b);
+  if (!left || !right) return false;
+  return (
+    left.host === right.host &&
+    left.owner === right.owner &&
+    left.repo === right.repo &&
+    left.kind === right.kind &&
+    left.number === right.number
+  );
 }
 
 function slugFromUrl(url) {
@@ -114,8 +109,6 @@ export function listState() {
     prItems: [],
     selected: 0,
     stale: false,
-    staleAt: null,
-    lastUpdatedAt: null,
     solveBusy: false,
     solveNote: null,
     solveWarning: null,
@@ -139,8 +132,6 @@ export function issueDetailState() {
     references: [],
     report: null,
     stale: false,
-    staleAt: null,
-    lastUpdatedAt: null,
     solveBusy: false,
     solveNote: null,
     solveWarning: null,
@@ -164,8 +155,6 @@ export function prDetailState() {
     references: [],
     report: null,
     stale: false,
-    staleAt: null,
-    lastUpdatedAt: null,
     solveBusy: false,
     solveNote: null,
     solveWarning: null,

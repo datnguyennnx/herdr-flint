@@ -133,7 +133,7 @@ cleanup_legacy_backups() {
 }
 
 remove_mod_tree() {
-  local dir="$1" label="$2" mode="$3"
+  local dir="$1" label="$2"
   case "$dir" in
     "$app_home"/*) ;;
     *) fail "refusing path outside $app_home: $dir" ;;
@@ -148,8 +148,10 @@ remove_mod_tree() {
   fi
   local manifest="$dir/.flints-manifest"
   local removed_any=0
-  local target rel sub
-  if [ -f "$manifest" ]; then
+  local had_manifest=0
+  local target rel
+  if [ -f "$manifest" ] && [ ! -L "$manifest" ]; then
+    had_manifest=1
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
       case "$rel" in
@@ -166,29 +168,6 @@ remove_mod_tree() {
     done < "$manifest"
     rm -f -- "$manifest"
     removed_any=1
-  elif [ "$mode" = "flints-mod" ]; then
-    for rel in mod.json main.js bin/herdr-flints; do
-      target="$dir/$rel"
-      if [ -e "$target" ] || [ -L "$target" ]; then
-        rm -f -- "$target"
-        removed_any=1
-      fi
-    done
-    for sub in core features icons lib views; do
-      target="$dir/$sub"
-      if [ -e "$target" ] || [ -L "$target" ]; then
-        rm -rf -- "$target"
-        removed_any=1
-      fi
-    done
-  elif [ "$mode" = "flints-tabs" ]; then
-    for rel in mod.json main.js flints.svg; do
-      target="$dir/$rel"
-      if [ -e "$target" ] || [ -L "$target" ]; then
-        rm -f -- "$target"
-        removed_any=1
-      fi
-    done
   fi
   find "$dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
   if [ "$removed_any" -eq 1 ]; then
@@ -196,6 +175,9 @@ remove_mod_tree() {
   fi
   if [ -d "$dir" ]; then
     if [ -n "$(ls -A "$dir" 2>/dev/null || true)" ]; then
+      if [ "$had_manifest" -eq 0 ]; then
+        echo "uninstall: no manifest in $dir; preserving existing files" >&2
+      fi
       echo "==> kept unrelated files in $dir"
     else
       rmdir -- "$dir" 2>/dev/null || true
@@ -205,8 +187,8 @@ remove_mod_tree() {
 
 cleanup_legacy_backups
 
-remove_mod_tree "$app_home/mods/herdr-flints" "Flints mod" "flints-mod"
-remove_mod_tree "$app_home/mods/flints-tabs" "bar" "flints-tabs"
+remove_mod_tree "$app_home/mods/herdr-flints" "Flints mod"
+remove_mod_tree "$app_home/mods/flints-tabs" "bar"
 remove_path "$app_home/layouts/flints.json" "layout"
 
 flints_link="$bin_dir/flints"

@@ -1,6 +1,6 @@
 # Context model (TaskBrief v1)
 
-Flints builds a versioned, deterministic context model for issues and PRs and exposes it through `flints context` and `flints solve`. The model is `flints.brief/v1`, embedded in `flints.context/v1` (as both `brief` and `taskBrief`) and `flints.solve/v1`.
+Flints builds a versioned, deterministic context model for issues and PRs and exposes it through `flints context` and `flints solve`. The model is `flints.brief/v1`, embedded in `flints.context/v1` (as both `brief` and its compatibility alias `taskBrief`) and `flints.solve/v1`.
 
 ## Schema: `flints.brief/v1`
 
@@ -92,14 +92,14 @@ Section IDs/kind values are stable contract for consumers. All content is saniti
 ## Truncation receipts and warnings
 
 - Each section carries its own receipt fields: `included`, `truncated`, `truncationReason` (`null`, `section-limit`, `body-limit`, `source-limit`, `budget`), `estimatedTokens`.
-- Context markdown `render_context_md` (brief-based path):
+- Context markdown `render_context_md`:
   - Includes `## Trust boundary`, grouped sections (`## Description`, `## Maintainer decisions and discussion`, `## Review threads`, `## Related`, `## Checks`, `## Commits`, `## Repository guidance (local, trusted)`), only sections with `included != false`.
   - `## Truncation receipt` prints the budget receipt line and one line per section where `truncated || !included`: `- <id>: included=<bool>; truncated=<bool>; reason=<reason|->; estimatedTokens=<n>`.
   - `## Warnings` lists brief warnings (sanitized, max 400 chars each).
   - `## Query` lists useful follow-up CLI commands.
 - Solve prompt `prompt::render`:
-  - Renders trusted guidance separately, root metadata, fenced description excerpt (1500 chars), related graph, fenced sections for discussion/maintainer-decision/review-thread/checks/commit, `## Context limits` (budget receipt + per-section truncation lines when `truncatedSections > 0` + warnings), fresh commands, reply style, rules.
-  - Excluded sections are not rendered; related references omitted by budget produce `(related references omitted by token budget)`.
+  - Renders trusted guidance from the brief `repository-guidance` section separately, root metadata, fenced description excerpt (1500 chars) from the `task` section, related graph from `related` sections, fenced sections for discussion/maintainer-decision/review-thread/checks/commit, `## Context limits` (budget receipt + per-section truncation lines when `truncatedSections > 0` + warnings), fresh commands, reply style, rules.
+  - Excluded sections are not rendered; related references omitted by budget produce `(related references omitted by token budget)`. Both context markdown and the solve prompt render section content from brief sections; a value without a brief renders no brief-derived content.
 - Warnings include reference failures (`references: <stage> failed (<kind>): <message>`), `incomplete-context: reference lookup had failures; related context may be incomplete`, `incomplete-context: linked references exist but none were resolved`, `reference list was truncated; some related issues/PRs may be omitted`, list truncation warnings (`discussion truncated...`, `reviews truncated...`, `review threads truncated...`, `related references truncated...`, `commits truncated...`), repository guidance warning, and the budget truncation warning.
 
 ## `flints.context/v1` envelope
@@ -111,7 +111,7 @@ Section IDs/kind values are stable contract for consumers. All content is saniti
 - `references`, `referenceCounts {total, issues, prs, truncated, warnings, errors}`
 - `capabilities {read: true, write: true}` (context enablement, not auto-write)
 - `warnings`, `errors`, `contextComplete` (`true` only when no errors and no warning starting `incomplete-context` or containing `truncated`)
-- `brief` and `taskBrief` (same `flints.brief/v1` value)
+- `brief` and `taskBrief` (same `flints.brief/v1` value; `taskBrief` is a compatibility alias)
 
 `flints solve <kind> <REF>` returns `flints.solve/v1`: `schemaVersion`, `kind`, `root`, `references`, `referenceCounts`, `prompt`, `capabilities`, `warnings`, `errors`, `contextComplete`, `brief`, `taskBrief`.
 
@@ -119,7 +119,7 @@ Section IDs/kind values are stable contract for consumers. All content is saniti
 
 - `flints context issue 7` → brief-based markdown preview; `flints context issue 7 --json` → `flints.context/v1` JSON including the same brief sections/receipt fields.
 - `flints solve issue 7` → prompt markdown (the `prompt` string); `flints solve issue 7 --json` → `flints.solve/v1` including prompt + brief.
-- The markdown renderer uses the same `brief` object as the JSON payload: included sections, related lines, provenance lines, warnings, and truncation receipt are derived from the payload. Legacy context markdown rendering remains only as a fallback when `brief` is absent (`render_legacy_context_md`).
+- The markdown renderer consumes the same `brief` object as the JSON payload: included sections, related lines, provenance lines, warnings, and truncation receipt are derived from the payload. Rendering requires the brief; if a value has no brief, `render_context_md` returns an empty string.
 - Domain-level preview/payload parity is asserted by tests (`build_context_attaches_brief_and_renders_consistent_preview_payload`): `brief.stringify() == taskBrief.stringify()`, section kinds/flags match, related lines are identical between context markdown and solve prompt, and `&lt;/untrusted>` plus provenance lines appear in both.
 - **UI preview limitation:** there is no in-app context preview UI yet. The Herdr mod calls `issue show`/`pr show` for lists/details and delegates `flints solve` to the launched agent; it does not invoke `flints context`, render the TaskBrief, show truncation receipts/warnings, or offer a preview-vs-payload toggle. Preview and parity exist at the CLI/domain level only.
 

@@ -212,6 +212,23 @@ assert_not_contains "$log2" "==> modified " "rerun modified files unexpectedly"
 assert_not_contains "$log2" "==> backup " "rerun created backups unexpectedly"
 ok "rerun is idempotent"
 
+# 2b. Fresh install works into an empty app home and bin dir
+empty_home="$tmp/empty-app-home"
+empty_bin="$tmp/empty-bin-dir"
+log_empty="$tmp/install-empty.log"
+if ! HERDR_APP_HOME_OVERRIDE="$empty_home" FLINTS_BIN_DIR_OVERRIDE="$empty_bin" run_install "$log_empty"; then
+  cat "$log_empty" >&2
+  fail_test "fresh empty-dir install failed"
+fi
+assert_file "$empty_home/mods/herdr-flints/main.js"
+assert_file "$empty_home/mods/herdr-flints/.flints-manifest"
+assert_link "$empty_bin/flints" "$empty_home/mods/herdr-flints/bin/herdr-flints"
+assert_contains "$empty_home/keys.json" "cmd-shift-f"
+assert_no_path "$empty_home/mods/flints-tabs" "bar clone created without upstream sheet-tabs"
+assert_contains "$log_empty" "skipped Flints bar/layout setup"
+assert_no_backups "$empty_home" "$empty_bin"
+ok "fresh install works on an empty app home"
+
 # 3. Upgrade prunes obsolete project files without deleting unrelated files
 rm -f -- "$src/app/mods/herdr-flints/core/obsolete.js"
 printf 'user note\n' > "$mod_dir/notes.txt"
@@ -230,18 +247,19 @@ assert_contains "$log3" "==> removed obsolete $mod_dir/core/obsolete.js"
 assert_no_backups "$app_home" "$bin_dir"
 ok "upgrade prunes obsolete managed files and keeps unrelated files"
 
-# 3b. Legacy install without a manifest still prunes stale owned files
+# 3b. Manifest-less upgrade preserves existing files and writes a fresh manifest
 rm -f -- "$mod_dir/.flints-manifest"
 printf 'legacy\n' > "$mod_dir/core/legacy.js"
 log3b="$tmp/install3b.log"
 if ! run_install "$log3b"; then
   cat "$log3b" >&2
-  fail_test "legacy upgrade install failed"
+  fail_test "manifest-less upgrade install failed"
 fi
-assert_no_path "$mod_dir/core/legacy.js" "legacy stale file was not pruned"
+assert_file "$mod_dir/core/legacy.js" "manifest-less upgrade deleted a file not known to be managed"
 assert_file "$mod_dir/notes.txt"
 assert_file "$mod_dir/.flints-manifest"
-ok "manifest-less upgrade prunes stale files in owned directories"
+assert_not_contains "$mod_dir/.flints-manifest" "core/legacy.js" "unrelated file was added to manifest"
+ok "manifest-less upgrade preserves existing files and writes a manifest"
 
 # 4. Upgrade refreshes cloned bar/layout without backups and removes legacy backups
 printf '\n// user tweak\n' >> "$bar_dir/main.js"
@@ -313,6 +331,17 @@ assert_contains "$log_bad_layout" "invalid JSON"
 cmp -s -- "$tmp/bad-layout-before.json" "$tmp/bad-layout.json" || fail_test "invalid layout file was modified"
 ok "unsupported upstream shapes fail safely with clear errors"
 
+# 4c. Relaxed anchor without the primary panelIcons changes shape is rejected
+printf 'const x = enabled.includes("changes");\n' > "$tmp/relaxed-only.js"
+cp -- "$tmp/relaxed-only.js" "$tmp/relaxed-only-before.js"
+log_bad_relaxed="$tmp/patch-bar-relaxed.log"
+if node "$src/scripts/patch-bar.mjs" "$tmp/relaxed-only.js" >"$log_bad_relaxed" 2>&1; then
+  fail_test "patch-bar accepted a relaxed anchor without the primary shape"
+fi
+assert_contains "$log_bad_relaxed" "unsupported shape"
+cmp -s -- "$tmp/relaxed-only-before.js" "$tmp/relaxed-only.js" || fail_test "relaxed fixture file was modified"
+ok "patch-bar rejects relaxed anchor shapes without the primary panelIcons marker"
+
 # 5. Uninstall removes owned resources, restores layout, removes owned backups, keeps unrelated files
 for p in "$app_home/keys.json.bak" "$app_home/keys.json.bak-install-old" \
   "$app_home/keys.json.bak-uninstall-old" "$app_home/layouts/flints.json.bak-old" \
@@ -364,6 +393,40 @@ assert_eq "$(cat "$app_home/keys.json")" "$keys_after_uninstall" "second uninsta
 assert_no_backups "$app_home" "$bin_dir"
 assert_not_contains "$log6" "==> removed legacy backup " "second uninstall removed backups"
 ok "uninstall rerun is clean and idempotent"
+
+# 5c. Uninstall without manifests preserves unknown files and still removes known resources
+no_manifest_home="$tmp/no-manifest-home"
+no_manifest_bin="$tmp/no-manifest-bin"
+mkdir -p "$no_manifest_home/mods/herdr-flints/core" "$no_manifest_home/mods/flints-tabs" \
+  "$no_manifest_home/layouts" "$no_manifest_bin"
+printf 'unknown mod file\n' > "$no_manifest_home/mods/herdr-flints/main.js"
+printf 'unknown core file\n' > "$no_manifest_home/mods/herdr-flints/core/keep.js"
+printf 'unknown bar file\n' > "$no_manifest_home/mods/flints-tabs/main.js"
+printf '{"version":1}\n' > "$no_manifest_home/layouts/flints.json"
+printf 'legacy\n' > "$no_manifest_home/keys.json.bak"
+cat > "$no_manifest_home/keys.json" <<'EOF'
+{"global":{"cmd-shift-f":"mod.open:herdr-flints","cmd-shift-x":"mod.open:other"}}
+EOF
+ln -s "$no_manifest_home/mods/herdr-flints/bin/herdr-flints" "$no_manifest_bin/flints"
+log_no_manifest="$tmp/uninstall-no-manifest.log"
+if ! PATH="$mock_bin:$PATH" HOME="$home_dir" HERDR_APP_HOME="$no_manifest_home" FLINTS_BIN_DIR="$no_manifest_bin" \
+  FAKE_HERDR_STATUS='{"layout":"main"}' /bin/bash "$src/scripts/uninstall.sh" >"$log_no_manifest" 2>&1; then
+  cat "$log_no_manifest" >&2
+  fail_test "manifest-less uninstall failed"
+fi
+assert_file "$no_manifest_home/mods/herdr-flints/main.js" "manifest-less uninstall deleted mod main.js"
+assert_file "$no_manifest_home/mods/herdr-flints/core/keep.js" "manifest-less uninstall deleted mod core file"
+assert_file "$no_manifest_home/mods/flints-tabs/main.js" "manifest-less uninstall deleted bar main.js"
+assert_no_path "$no_manifest_home/layouts/flints.json" "flints layout was not removed"
+assert_no_path "$no_manifest_bin/flints" "flints symlink was not removed"
+assert_not_contains "$no_manifest_home/keys.json" "cmd-shift-f" "flints keybinding was not removed"
+assert_contains "$no_manifest_home/keys.json" "cmd-shift-x"
+assert_contains "$log_no_manifest" "no manifest in $no_manifest_home/mods/herdr-flints; preserving existing files"
+assert_contains "$log_no_manifest" "no manifest in $no_manifest_home/mods/flints-tabs; preserving existing files"
+assert_contains "$log_no_manifest" "==> removed layout, flints CLI link, cmd-shift-f binding"
+assert_contains "$log_no_manifest" "==> removed legacy backup $no_manifest_home/keys.json.bak"
+assert_no_backups "$no_manifest_home" "$no_manifest_bin"
+ok "manifest-less uninstall preserves unknown files and removes known resources"
 
 # 6. Unsafe HERDR_APP_HOME is refused before changes
 log_bad_home="$tmp/bad-home.log"

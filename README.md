@@ -45,9 +45,9 @@ Environment overrides:
 5. Runs `herdr-app check` on the installed mod when `herdr-app` is on `PATH`.
 6. When `$HERDR_APP_HOME/mods/sheet-tabs/main.js` and `$HERDR_APP_HOME/layouts/main.json` exist, runs `scripts/setup-bar.sh`: it clones `sheet-tabs` to `mods/flints-tabs` with an injected **Flints** button and clones the main layout to `layouts/flints.json` pointing at `flints-tabs`. Originals are never modified.
 
-**Upgrade** is the same command: rerunning `make install` is idempotent, prunes obsolete managed files listed in the previous manifest while keeping unrelated files, atomically refreshes the bar/layout clones without creating backups, removes owned legacy Flints backups, and rebrands the `flints` link when needed. No backups are created.
+**Upgrade** is the same command: rerunning `make install` is idempotent, prunes obsolete managed files listed in the previous manifest while keeping unrelated files (with no previous manifest, existing files are preserved and a fresh manifest is written), atomically refreshes the bar/layout clones without creating backups, removes owned legacy Flints backups, and rebrands the `flints` link when needed. No backups are created.
 
-**Uninstall** (`scripts/uninstall.sh`) switches back to the `main` layout if `flints` is the active layout, removes the managed mod files, `mods/flints-tabs`, `layouts/flints.json`, the `flints` symlink only if it points at the installed binary, and `cmd-shift-f` only if it points to `mod.open:herdr-flints`. It also removes owned legacy Flints backup files (see [release and installation](docs/development/release.md#uninstall)) and keeps unrelated files.
+**Uninstall** (`scripts/uninstall.sh`) switches back to the `main` layout if `flints` is the active layout, removes managed files of `mods/herdr-flints` and `mods/flints-tabs` listed in each tree's `.flints-manifest` (a tree without a manifest keeps its existing files with a notice), removes `layouts/flints.json`, the `flints` symlink only if it points at the installed binary, and `cmd-shift-f` only if it points to `mod.open:herdr-flints`. It also removes owned legacy Flints backup files (see [release and installation](docs/development/release.md#uninstall)) and keeps unrelated files.
 
 Reload mods in Herdr after install. `cmd-shift-f` or the **Flints** toolbar button opens the panel.
 
@@ -108,7 +108,7 @@ Read commands:
 - `pr diff` — files and patches from `repos/{owner}/{repo}/pulls/{n}/files`; `--file` matches an exact path, a basename when no `/` is given, or a `*`/`?` glob; `--format patch` prints unified diff text; default is markdown summary; `--json` / `--format json` emits `flints.pr.diff/v1`.
 - `pr commits` — PR commits via REST (`flints.pr.commits/v1`).
 - `pr checks` — status check rollup with summary buckets (`flints.pr.checks/v1`).
-- `context <issue|pr> <REF>` — builds `flints.context/v1` with a `brief` (`flints.brief/v1`) and its alias `taskBrief`. Markdown output is the brief-based context preview with trust boundary, grouped sections, truncation receipt, and warnings; `--json` returns the payload. See [docs/architecture/context-model.md](docs/architecture/context-model.md).
+- `context <issue|pr> <REF>` — builds `flints.context/v1` with a `brief` (`flints.brief/v1`) and its compatibility alias `taskBrief`. Markdown output is the brief-based context preview with trust boundary, grouped sections, truncation receipt, and warnings; `--json` returns the payload. See [docs/architecture/context-model.md](docs/architecture/context-model.md).
 - `solve <issue|pr> <REF>` — builds context and renders the solve prompt (`flints.solve/v1`; markdown output is the prompt text). Does not write to GitHub or save state.
 - `skill` — prints the agent usage guide (workflow, comment tone, commands, trust rules).
 - `help` — prints usage.

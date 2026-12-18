@@ -8,6 +8,7 @@ export const exec = async () => ({ code: 0, stdout: "", stderr: "" });
 export const home = () => "/home/tester";
 export const appHome = () => "/app";
 export const knownAgents = async () => [];
+export const theme = () => ({});
 `);
 const GPUI_KIT = stub("export const div = () => ({}); export const image = () => ({}); export const svg = () => ({});");
 const GPUI_BASE = stub("export const h_flex = () => ({});");
@@ -183,12 +184,13 @@ test("launch timeout configuration is explicit and overridable", () => {
 test("result status classification and solveStatusView distinguish outcomes", () => {
   assert.equal(client.classifySolveResult({ ok: true, status: "started" }), "started");
   assert.equal(client.classifySolveResult({ ok: false, status: "missing-binary" }), "missing-binary");
-  assert.equal(client.classifySolveResult({ ok: false, status: "terminal-open-failure" }), "terminal-open-failed");
+  assert.equal(client.classifySolveResult({ ok: false, status: "terminal-open-failed" }), "terminal-open-failed");
   assert.equal(client.classifySolveResult({ ok: false, status: "readiness-timeout" }), "readiness-timeout");
-  assert.equal(client.classifySolveResult({ ok: false, status: "send-failure" }), "send-failed");
+  assert.equal(client.classifySolveResult({ ok: false, status: "send-failed" }), "send-failed");
   assert.equal(client.classifySolveResult({ ok: false, status: "clipboard-fallback", cause: "missing-binary" }), "clipboard-fallback");
-  assert.equal(client.classifySolveResult({ mode: "pane" }), "started");
-  assert.equal(client.classifySolveResult({ mode: "clipboard" }), "clipboard-fallback");
+  assert.equal(client.classifySolveResult({ ok: true }), "error");
+  assert.equal(client.classifySolveResult({ mode: "pane" }), "error");
+  assert.equal(client.classifySolveStatus("terminal-open-failure"), "error");
   assert.equal(client.classifySolveStatus("mystery"), "error");
   assert.equal(client.isSolveFailureStatus("started"), false);
   assert.equal(client.isSolveFailureStatus("clipboard-fallback"), false);
@@ -206,4 +208,8 @@ test("result status classification and solveStatusView distinguish outcomes", ()
   assert.equal(error.tone, "error");
   assert.match(error.text, /claude/);
   assert.equal(ui.solveStatusView({ solveNote: "Sent to Claude in a new panel" }).tone, "muted");
+  assert.equal(
+    ui.solveStatusView({ solveLaunch: { ok: true, status: "started", message: "legacy fallback" } }),
+    null,
+  );
 });

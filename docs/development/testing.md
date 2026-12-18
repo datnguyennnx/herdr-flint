@@ -18,7 +18,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --offline
 
 # JS tests (Makefile: make test-js, or npm run test:js)
-node --test tests/js/lib.test.mjs tests/js/solve.test.mjs
+node --test tests/js/lib.test.mjs tests/js/solve.test.mjs tests/js/design.test.mjs
 node --test tests/js/*.test.mjs
 
 # Installer/bar/uninstall tests (isolated temp fixtures, mocked cargo/herdr-app)
@@ -68,8 +68,9 @@ Tests use Unix-only constructs (shell fake `gh`, `std::os::unix::fs::Permissions
 
 - `tests/js/lib.test.mjs` — normalization (`normalizeIssueList`, `normalizeIssueDetail`, `normalizePrList`, `normalizePrDetail`, references, solver report trust/spoofing, malformed data, error results preserving repo), formatting helpers (`relativeTime`, titles/meta/labels), `diffRows` (CRLF, hunk headers, pairing, blank context, no-newline markers), markdown fence splitting/language mapping/code caps, helper timeout/error/secret-redaction/JSON-line parsing, API defaults/limits/validation.
 - `tests/js/solve.test.mjs` — solve number/task prompt quoting, terminal id extraction, agent normalization/adapters/command building, executable candidate expansion/resolution/error split (`missing-binary` vs `exec-error`), Flints CLI candidate resolution, icon path validation/fallback specs, launch timeout configuration, status classification and status view tones.
+- `tests/js/design.test.mjs` — design token scales, theme token contrast/alpha behavior, markdown prose/code layout, shared UI helper states, view/solve control token rendering, and solve dropdown anchoring (`anchoredMenu` uses `Popup` with `top_right`, opening below the trigger).
 
-Tests stub `herdr` (`appHome`, `exec`, `home`, `knownAgents`), `gpui-kit`, and `gpui-base`; they do not open a Herdr window or invoke real agent CLIs. UI rendering modules (`main.js`, `views/*`) are not covered by automated JS tests.
+Tests stub `herdr` (`appHome`, `exec`, `home`, `knownAgents`), `gpui-kit`, and `gpui-base`, and exercise view/solve render helpers through those stubs; they do not open a Herdr window or invoke real agent CLIs.
 
 ### Installer tests
 
@@ -77,14 +78,17 @@ Tests stub `herdr` (`appHome`, `exec`, `home`, `knownAgents`), `gpui-kit`, and `
 
 1. First install creates mod, binary, manifest, `flints` symlink, key binding, cloned bar with Flints button, `flints.svg`, `mods/flints-tabs/mod.json`, `layouts/flints.json`, removes seeded legacy Flints backups (no `.bak` files remain), leaves `main.json` and unrelated mods untouched.
 2. Rerun is idempotent (no file modifications or new backups; no duplicate `panel-flints`).
-3. Upgrade prunes obsolete manifest-tracked files and keeps unrelated files/user tools.
-4. Manifest-less legacy upgrade prunes stale files in owned directories (`core`, `features`, `icons`, `lib`, `views`).
-5. `setup-bar.sh` upgrade refreshes clones from updated upstream without backups and removes seeded legacy clone/layout backups.
-6. Unsupported upstream shapes (broken `sheet-tabs/main.js`, invalid layout JSON) fail safely without modifying targets.
-7. Uninstall restores `main` layout when active, removes owned resources, the owned key/symlink, and seeded legacy backups, keeps unrelated files, and reports each legacy backup removal.
-8. Second uninstall is clean/idempotent and creates no backups.
-9. `HERDR_APP_HOME=/` is refused by install and uninstall before changes.
-10. Uninstall uses the `jq` fallback when `node` is absent (skipped if `jq` not installed).
+3. Fresh install works into an empty app home and bin directory.
+4. Upgrade prunes obsolete manifest-tracked files and keeps unrelated files/user tools.
+5. Upgrade without a prior manifest preserves existing files and writes a fresh manifest that does not list them.
+6. `setup-bar.sh` upgrade refreshes clones from updated upstream without backups and removes seeded legacy clone/layout backups.
+7. Unsupported upstream shapes (broken `sheet-tabs/main.js`, invalid layout JSON) fail safely without modifying targets.
+8. `patch-bar.mjs` rejects relaxed anchor shapes without the primary `panelIcons` changes anchor.
+9. Uninstall restores `main` layout when active, removes owned resources, the owned key/symlink, and seeded legacy backups, keeps unrelated files, and reports each legacy backup removal.
+10. Second uninstall is clean/idempotent and creates no backups.
+11. Uninstall without manifests preserves unknown mod/tab files while still removing the owned layout, `flints` symlink, `cmd-shift-f` binding, and legacy backups.
+12. `HERDR_APP_HOME=/` is refused by install and uninstall before changes.
+13. Uninstall uses the `jq` fallback when `node` is absent (skipped if `jq` not installed).
 
 ### Host load check
 

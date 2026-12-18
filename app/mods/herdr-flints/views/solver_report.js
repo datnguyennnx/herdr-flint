@@ -93,7 +93,7 @@ function headerRow(report, actions, c) {
   return cardHeader(c).children(children);
 }
 
-export function solverReportCard(t, report, actions, _opts = {}) {
+export function solverReportCard(t, report, actions) {
   if (!report || typeof report.body !== "string" || !report.body) return null;
   const c = tokens(t);
   const verified = report.verified === true;

@@ -116,57 +116,27 @@ fn remote_urls(root: &Path) -> Vec<String> {
 }
 
 pub fn parse_remote(remote: &str) -> Result<(String, String), RemoteError> {
-    parse_remote_with(remote, false)
-}
-
-// HTTPS-only variant retained for callers and tests.
-#[allow(dead_code)]
-pub fn parse_remote_https(remote: &str) -> Result<(String, String), RemoteError> {
-    parse_remote_with(remote, true)
-}
-
-fn parse_remote_with(remote: &str, require_https: bool) -> Result<(String, String), RemoteError> {
-    let hosts = trusted_hosts();
-    parse_remote_with_hosts(remote, require_https, &hosts)
+    parse_remote_with_hosts(remote, &trusted_hosts())
 }
 
 fn parse_remote_with_hosts(
     remote: &str,
-    require_https: bool,
     hosts: &[String],
 ) -> Result<(String, String), RemoteError> {
     let remote = remote.trim();
     let path = match scheme_rest(remote) {
-        Some((scheme, rest)) => {
-            if require_https && scheme != Scheme::Https {
-                return Err(RemoteError);
-            }
-            host_path(rest, hosts).ok_or(RemoteError)?
-        }
-        None if require_https => return Err(RemoteError),
+        Some(rest) => host_path(rest, hosts).ok_or(RemoteError)?,
         None => scp_path(remote, hosts).ok_or(RemoteError)?,
     };
     split_slug(path).ok_or(RemoteError)
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum Scheme {
-    Https,
-    Http,
-    Ssh,
-}
-
-fn scheme_rest(remote: &str) -> Option<(Scheme, &str)> {
-    let schemes = [
-        ("https://", Scheme::Https),
-        ("http://", Scheme::Http),
-        ("ssh://", Scheme::Ssh),
-    ];
-    for (prefix, scheme) in schemes {
+fn scheme_rest(remote: &str) -> Option<&str> {
+    for prefix in ["https://", "http://", "ssh://"] {
         if remote.len() >= prefix.len()
             && remote.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
         {
-            return Some((scheme, &remote[prefix.len()..]));
+            return Some(&remote[prefix.len()..]);
         }
     }
     None
@@ -322,6 +292,7 @@ mod tests {
     fn rejects_non_github_remotes() {
         assert!(parse_remote("https://gitlab.com/ada/herdr.git").is_err());
         assert!(parse_remote("git@bitbucket.org:ada/herdr.git").is_err());
+        assert!(parse_remote("git://github.com/ada/herdr.git").is_err());
         assert!(parse_remote("/srv/git/herdr.git").is_err());
         assert!(parse_remote("https://github.com/ada").is_err());
     }
@@ -357,36 +328,19 @@ mod tests {
     }
 
     #[test]
-    fn https_only_parser_rejects_other_schemes() {
-        assert_eq!(
-            parse_remote_https("https://github.com/ada/herdr").ok(),
-            Some(("ada".to_string(), "herdr".to_string()))
-        );
-        for remote in [
-            "http://github.com/ada/herdr",
-            "ssh://git@github.com/ada/herdr.git",
-            "git@github.com:ada/herdr.git",
-            "git://github.com/ada/herdr.git",
-        ] {
-            assert!(parse_remote_https(remote).is_err(), "{remote}");
-        }
-    }
-
-    #[test]
     fn trusted_hosts_can_be_configured() {
         let hosts = parse_hosts("github.com, GHE.Example.com/");
         assert_eq!(hosts, ["github.com", "ghe.example.com"]);
         assert!(parse_hosts(" , ").is_empty());
         let github_only = parse_hosts("github.com");
         assert_eq!(
-            parse_remote_with_hosts("https://ghe.example.com/Ada/Herdr", false, &hosts).ok(),
+            parse_remote_with_hosts("https://ghe.example.com/Ada/Herdr", &hosts).ok(),
             Some(("ada".to_string(), "herdr".to_string()))
         );
         assert!(
-            parse_remote_with_hosts("https://ghe.example.com/Ada/Herdr", false, &github_only)
-                .is_err()
+            parse_remote_with_hosts("https://ghe.example.com/Ada/Herdr", &github_only).is_err()
         );
-        assert!(parse_remote_with_hosts("https://gitlab.com/ada/herdr", false, &hosts).is_err());
+        assert!(parse_remote_with_hosts("https://gitlab.com/ada/herdr", &hosts).is_err());
     }
 
     #[test]

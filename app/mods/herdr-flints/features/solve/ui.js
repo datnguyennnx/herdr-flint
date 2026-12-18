@@ -1,6 +1,5 @@
 import * as gpuiKit from "gpui-kit";
 import * as gpuiBase from "gpui-base";
-import { GH } from "../../lib/github.js";
 import { icon } from "../../lib/github-ui.js";
 import { tokens, withAlpha, RADIUS, SPACE, TYPE, CONTROL } from "../../lib/theme.js";
 import { stateMessage } from "../../lib/ui.js";
@@ -81,25 +80,7 @@ function canSolve(actions) {
   );
 }
 
-function palette(t, gh) {
-  if (gh) {
-    return {
-      bg: GH.canvasSubtle,
-      raised: GH.timelineBadgeBg,
-      inset: GH.canvasSubtle,
-      border: GH.borderDefault,
-      fg: GH.fgDefault,
-      muted: GH.fgMuted,
-      danger: GH.dangerFg,
-      accent: GH.accentFg,
-      warning: GH.attentionFg,
-      success: GH.successFg,
-      hoverBg: GH.timelineBadgeBg,
-      activeBg: GH.accentMutedBg,
-      accentBg: GH.accentMutedBg,
-      dangerBg: GH.deletionBg,
-    };
-  }
+function palette(t) {
   const c = tokens(t);
   return {
     bg: c.surface,
@@ -121,7 +102,7 @@ function palette(t, gh) {
 
 export function solveButton(t, state, actions, opts = {}) {
   if (!canSolve(actions)) return null;
-  const colors = palette(t, Boolean(opts.gh));
+  const colors = palette(t);
   const label = opts.label || "Solve with agent";
   const busy = Boolean(state && state.solveBusy);
   return h_flex()
@@ -188,7 +169,7 @@ function rescanButton(colors, label, onRescan, busy, id = "flints-solve-rescan")
 
 export function agentMenu(t, state, onSelect, opts = {}) {
   if (typeof onSelect !== "function") return null;
-  const colors = palette(t, Boolean(opts.gh));
+  const colors = palette(t);
   const busy = Boolean(state && state.solveBusy);
   const agents = Array.isArray(state?.solveAgents) ? state.solveAgents : [];
   const onRescan =
@@ -314,7 +295,6 @@ export function solveMenu(t, state, actions, opts = {}) {
         ? (cx) => actions.rescanSolveAgents(cx)
         : null;
   return agentMenu(t, state, (key, cx) => actions.solve(key, cx), {
-    gh: Boolean(opts.gh),
     id: "flints-solve-menu",
     onRescan,
     lastAgentKey: opts.lastAgentKey || state?.solveLastAgentKey,
@@ -332,7 +312,7 @@ export function anchoredMenu(trigger, menu, opts = {}) {
 
 export function solveStatusView(state) {
   if (!state) return null;
-  const result = state.solveResult || state.solveLaunch;
+  const result = state.solveResult;
   const warning = state.solveWarning ? String(state.solveWarning) : "";
   const error = state.solveError ? String(state.solveError) : "";
   if (result && typeof result === "object") {
@@ -380,7 +360,7 @@ export function solveStatus(t, state, opts = {}) {
   const view = solveStatusView(state);
   if (!view) return null;
   const c = tokens(t);
-  const colors = palette(t, Boolean(opts.gh));
+  const colors = palette(t);
   const onRescan =
     typeof opts.onRescan === "function"
       ? opts.onRescan

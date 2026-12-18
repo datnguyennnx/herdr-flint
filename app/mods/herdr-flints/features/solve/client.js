@@ -7,7 +7,6 @@ const AGENT_CACHE = (globalThis[Symbol.for("herdr.flints.solve-agents.v2")] ??= 
   lastKey: null,
 });
 AGENT_CACHE.error ??= null;
-AGENT_CACHE.errorAt ??= 0;
 const EXECUTABLE_CACHE = (globalThis[Symbol.for("herdr.flints.solve-executables.v1")] ??= new Map());
 const AGENT_TTL_MS = 5 * 60 * 1000;
 const LAST_AGENT_KEY = "flints.solve.lastAgent";
@@ -34,28 +33,16 @@ export const DEFAULT_LAUNCH_TIMEOUTS = Object.freeze({
   cleanupMs: 5000,
 });
 
-const STATUS_ALIASES = Object.freeze({
-  "terminal-open-failure": SOLVE_STATUS.TERMINAL_OPEN_FAILED,
-  terminal_open_failed: SOLVE_STATUS.TERMINAL_OPEN_FAILED,
-  "send-failure": SOLVE_STATUS.SEND_FAILED,
-  send_failed: SOLVE_STATUS.SEND_FAILED,
-  clipboard: SOLVE_STATUS.CLIPBOARD_FALLBACK,
-});
-
 const KNOWN_STATUSES = new Set(Object.values(SOLVE_STATUS));
 
 export function classifySolveStatus(status) {
   const value = String(status || "").trim().toLowerCase();
-  if (STATUS_ALIASES[value]) return STATUS_ALIASES[value];
   return KNOWN_STATUSES.has(value) ? value : SOLVE_STATUS.ERROR;
 }
 
 export function classifySolveResult(result) {
   if (!result || typeof result !== "object") return SOLVE_STATUS.ERROR;
-  if (result.status) return classifySolveStatus(result.status);
-  if (result.mode === "pane") return SOLVE_STATUS.STARTED;
-  if (result.mode === "clipboard") return SOLVE_STATUS.CLIPBOARD_FALLBACK;
-  return result.ok === true ? SOLVE_STATUS.STARTED : SOLVE_STATUS.ERROR;
+  return classifySolveStatus(result.status);
 }
 
 export function isSolveFailureStatus(status) {
@@ -216,17 +203,13 @@ export async function listSolveAgents({ force = false, rescan = false } = {}) {
     AGENT_CACHE.agents = agents;
     AGENT_CACHE.at = Date.now();
     AGENT_CACHE.error = null;
-    AGENT_CACHE.errorAt = 0;
     return agents;
   } catch (err) {
     AGENT_CACHE.error = errorMessage(err) || "Could not check installed agents";
-    AGENT_CACHE.errorAt = Date.now();
     if (Array.isArray(AGENT_CACHE.agents)) return AGENT_CACHE.agents;
     throw err;
   }
 }
-
-export const listAgents = listSolveAgents;
 
 function safeHome() {
   try {

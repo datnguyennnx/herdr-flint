@@ -72,7 +72,7 @@ Missing CLI produces `missing-binary` with message `Flints CLI not found. Run ma
 
 | Status | Meaning |
 | --- | --- |
-| `started` | Task sent to terminal pane (`mode:"pane"` or result `ok:true`). |
+| `started` | Task sent to terminal pane (`ok:true`, `status:"started"`, `mode:"pane"`). |
 | `missing-binary` | Agent CLI, `flints`, `herdr-app`, or `hc` executable not found. |
 | `agent-unavailable` | No installed agent (or requested key not found). |
 | `agent-discovery-failed` | `knownAgents()` failed. |
@@ -81,9 +81,9 @@ Missing CLI produces `missing-binary` with message `Flints CLI not found. Run ma
 | `send-failed` | `hc send` failed. |
 | `clipboard-fallback` | Launch failed but the solve command was copied to the clipboard. |
 | `exec-error` | Executable validation/inspection failed. |
-| `error` | Unknown/other error (also fallback for unknown status strings). |
+| `error` | Unknown/other error; unknown or missing status strings classify as `error`. |
 
-Accepted legacy aliases normalize to the canonical statuses: `terminal-open-failure`/`terminal_open_failed` → `terminal-open-failed`, `send-failure`/`send_failed` → `send-failed`, `clipboard` → `clipboard-fallback`. `classifySolveResult` derives `started` from `mode:"pane"`, `clipboard-fallback` from `mode:"clipboard"`, otherwise `ok === true ? started : error`. `isSolveFailureStatus` treats only `started` and `clipboard-fallback` as non-failure. UI status view (`solveStatusView`) returns `status`, `tone` (success / warning / fallback / error / muted), `text` (merging `solveWarning`), `degraded`, `cause`, and `terminalId`; `main.js` stores the classified `solveResult` and sets `degraded` for clipboard fallback. Agent retryable statuses (`missing-binary`, `agent-unavailable`, `agent-discovery-failed`, including as the `cause` of a clipboard fallback) show a retry control when an `onRescan`/actions rescan handler is available.
+`classifySolveStatus` trims/lowercases a status string and returns it when it matches a canonical `SOLVE_STATUS` value, otherwise `error`; there is no alias table. `classifySolveResult` returns `error` for non-object results and otherwise classifies `result.status`. `main.js` treats a launch as successful only when `launched.ok === true` and stores the classified status, `degraded`, `cause`, and `terminalId`. `isSolveFailureStatus` treats only `started` and `clipboard-fallback` as non-failure. UI status view (`solveStatusView`) returns `status`, `tone` (success / warning / fallback / error / muted), `text` (merging `solveWarning`), `degraded`, `cause`, and `terminalId`; `main.js` sets `degraded` for clipboard fallback. Agent retryable statuses (`missing-binary`, `agent-unavailable`, `agent-discovery-failed`, including as the `cause` of a clipboard fallback) show a retry control when an `onRescan`/actions rescan handler is available.
 
 ## Clipboard fallback
 
@@ -107,12 +107,12 @@ If a launch error occurs after `terminal.open` returned a terminal id, `closeOrp
 
 ## Solve target identity
 
-Targets are immutable objects created by `makeSolveTarget({host, owner, repo, kind, number})`:
+Targets are immutable frozen objects created by `makeSolveTarget({host, owner, repo, kind, number})`:
 
 - `kind` must be `issue` or `pr`; `number` must be a positive integer; `owner` matches `^[A-Za-z0-9-]+$`; `repo` matches `^[A-Za-z0-9._-]+$`; optional host is lowercased, default `github.com`.
-- Canonical key: `host/owner/repo#kind<number>` (see `solveTargetKey` / `parseSolveTargetKey`).
+- `sameSolveTarget` compares two targets field-by-field after normalizing host/owner/repo to lowercase and validating kind/number; there is no string-key representation or parser.
 - `targetFromItem(item, kind, repoInfo)` prefers normalized repo identity (owner/repo/host) and falls back to parsing `item.url` (http/https GitHub URL), stripping a `.git` suffix.
-- Before list solve/open, `resolveSolveTarget` verifies: target exists, state is not stale (`requireFresh`), repo info loaded, target host/owner/repo match current repo case-insensitively, target kind matches current view, item still exists and number matches, item is not closed (`requireOpen`; list actions use true, detail solve uses false so closed detail items can still be solved), and folder is non-empty. Repository identity changes reset the target and drop open solve menus. Detail data with a different number/repo closes the view as "The GitHub target changed; reopen this view."
+- `resolveSolveTarget` accepts only an object target (no string-key or list-index aliases). Before list solve/open it verifies: target exists, state is not stale (`requireFresh`), repo info loaded, target host/owner/repo match current repo case-insensitively, target kind matches current view, item still exists and number matches, item is not closed (`requireOpen`; list actions use true, detail solve uses false so closed detail items can still be solved), and folder is non-empty. Repository identity changes reset the target and drop open solve menus. Detail data with a different number/repo closes the view as "The GitHub target changed; reopen this view."
 
 ## Lifecycle limitations
 
