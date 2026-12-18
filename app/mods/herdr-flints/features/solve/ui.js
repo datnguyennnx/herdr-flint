@@ -1,5 +1,5 @@
 import * as gpuiKit from "gpui-kit";
-import { h_flex } from "gpui-base";
+import * as gpuiBase from "gpui-base";
 import { GH } from "../../lib/github.js";
 import { icon } from "../../lib/github-ui.js";
 import { tokens, withAlpha, RADIUS, SPACE, TYPE, CONTROL } from "../../lib/theme.js";
@@ -7,6 +7,7 @@ import { stateMessage } from "../../lib/ui.js";
 import { classifySolveResult, classifySolveStatus, SOLVE_STATUS } from "./client.js";
 
 const { div, image, svg } = gpuiKit;
+const { h_flex, Popup } = gpuiBase;
 const MOD_ICON_PREFIX = "mods/herdr-flints/";
 
 const AGENT_LOGOS = {
@@ -140,9 +141,9 @@ export function solveButton(t, state, actions, opts = {}) {
     .accessibility_label(label)
     .disabled(busy)
     .opacity(busy ? 0.5 : 1)
-    .hover((s) => s.bg(colors.hoverBg).border_color(colors.accent))
+    .hover((s) => s.bg(colors.hoverBg))
     .active((s) => s.bg(colors.activeBg))
-    .focus((s) => s.bg(colors.hoverBg).border_color(colors.accent))
+    .focus((s) => s.bg(colors.hoverBg))
     .on_click((_e, cx) => {
       if (!busy) actions.openSolveMenu(cx);
     })
@@ -322,16 +323,11 @@ export function solveMenu(t, state, actions, opts = {}) {
 
 export function anchoredMenu(trigger, menu, opts = {}) {
   if (!trigger) return null;
-  const Popup = gpuiKit.Popup;
-  if (Popup && typeof Popup.new === "function") {
-    let popup = Popup.new(opts.id || "flints-solve-popup", trigger)
-      .flex_none()
-      .anchor(opts.anchor || "bottom_right");
-    if (menu) popup = popup.content(menu);
-    return popup;
-  }
-  if (!menu) return trigger;
-  return h_flex().flex_col().items_start().gap(SPACE.xs).children([trigger, menu]);
+  let popup = Popup.new(opts.id || "flints-solve-popup", trigger)
+    .flex_none()
+    .anchor(opts.anchor || "bottom_right");
+  if (menu) popup = popup.content(menu);
+  return popup;
 }
 
 export function solveStatusView(state) {

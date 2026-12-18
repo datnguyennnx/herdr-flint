@@ -98,6 +98,14 @@ function makeElement() {
 }
 export function h_flex() { return makeElement(); }
 export function v_flex() { return makeElement(); }
+export const Popup = {
+  new(id, trigger) {
+    const el = makeElement();
+    el.id(id);
+    el.trigger(trigger);
+    return el;
+  },
+};
 export const TextView = { markdown() { return makeElement(); } };
 export const Editor = { new() { return makeElement(); } };
 export const EditorState = { new() { return makeElement(); } };
@@ -456,6 +464,51 @@ test("views and solve controls render with shared tokens and helpers", () => {
   assert.ok(!hasCall(menu, "w_full"));
   const status = solveUi.solveStatus(SAMPLE_THEME, { solveResult: { ok: false, status: "missing-binary", message: "missing" } }, { actions: ACTIONS });
   assert.ok(hasCall(status, "rounded", 8));
+});
+
+test("anchoredMenu renders through gpui-base Popup above content", () => {
+  const trigger = { kind: "trigger" };
+  const menu = solveUi.agentMenu(SAMPLE_THEME, { solveAgents: [{ key: "claude", name: "Claude" }] }, () => {});
+  const popup = solveUi.anchoredMenu(trigger, menu, { id: "flints-solve-popup", anchor: "bottom_right" });
+  assert.ok(popup);
+  assert.ok(hasCall(popup, "trigger", trigger));
+  assert.ok(hasCall(popup, "id", "flints-solve-popup"));
+  assert.ok(hasCall(popup, "flex_none"));
+  assert.ok(hasCall(popup, "anchor", "bottom_right"));
+  assert.ok(hasCall(popup, "content", menu));
+  assert.ok(!hasCall(popup, "children"));
+  assert.ok(!hasCall(popup, "child"));
+
+  const closed = solveUi.anchoredMenu(trigger, null);
+  assert.ok(hasCall(closed, "trigger", trigger));
+  assert.ok(hasCall(closed, "id", "flints-solve-popup"));
+  assert.ok(hasCall(closed, "anchor", "bottom_right"));
+  assert.ok(!hasCall(closed, "content"));
+  assert.ok(!hasCall(closed, "children"));
+  assert.equal(solveUi.anchoredMenu(null, menu), null);
+});
+
+test("solve button changes only its background on hover and focus", () => {
+  const button = solveUi.solveButton(SAMPLE_THEME, {}, ACTIONS, {});
+  assert.ok(hasCall(button, "border_color", theme.tokens(SAMPLE_THEME).border));
+  for (const stateName of ["hover", "focus"]) {
+    const call = button.calls.find((entry) => entry[0] === stateName);
+    assert.ok(typeof call?.[1] === "function", stateName);
+    const seen = [];
+    const style = {
+      bg(value) {
+        seen.push(["bg", value]);
+        return style;
+      },
+      border_color(value) {
+        seen.push(["border_color", value]);
+        return style;
+      },
+    };
+    call[1](style);
+    assert.ok(seen.some(([name]) => name === "bg"), stateName + " sets bg");
+    assert.ok(!seen.some(([name]) => name === "border_color"), stateName + " leaves border stable");
+  }
 });
 
 test("main shell rounds and clips itself without a focus border", () => {
