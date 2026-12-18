@@ -16,7 +16,11 @@ pub enum Value {
 
 impl Value {
     pub fn parse(input: &str) -> Result<Value, String> {
-        let mut parser = Parser { input, pos: 0 };
+        let mut parser = Parser {
+            input,
+            pos: 0,
+            depth: 0,
+        };
         parser.skip_ws();
         if parser.peek().is_none() {
             return Err(parser.error("unexpected end of input"));
@@ -177,14 +181,21 @@ pub fn opt_str(value: Option<&str>) -> Value {
     }
 }
 
+const MAX_DEPTH: usize = 128;
+
 struct Parser<'a> {
     input: &'a str,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser<'_> {
     fn error(&self, message: &str) -> String {
-        format!("invalid JSON at byte {}: {}", self.pos, message)
+        self.error_at(self.pos, message)
+    }
+
+    fn error_at(&self, pos: usize, message: &str) -> String {
+        format!("invalid JSON at byte {}: {}", pos, message)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -203,7 +214,11 @@ impl Parser<'_> {
 
     fn parse_value(&mut self) -> Result<Value, String> {
         self.skip_ws();
-        match self.peek() {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.error("nesting too deep"));
+        }
+        self.depth += 1;
+        let result = match self.peek() {
             Some(b'{') => self.parse_object(),
             Some(b'[') => self.parse_array(),
             Some(b'"') => self.parse_string().map(Value::Str),
@@ -213,7 +228,9 @@ impl Parser<'_> {
             Some(b'-' | b'0'..=b'9') => self.parse_number(),
             Some(_) => Err(self.error("unexpected character")),
             None => Err(self.error("unexpected end of input")),
-        }
+        };
+        self.depth -= 1;
+        result
     }
 
     fn expect_literal(&mut self, literal: &str) -> Result<(), String> {
@@ -332,15 +349,23 @@ impl Parser<'_> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, String> {
-        if self.pos + 4 > self.input.len() {
-            return Err(self.error("truncated unicode escape"));
+        let start = self.pos;
+        let bytes = self.input.as_bytes();
+        if start + 4 > bytes.len() {
+            return Err(self.error_at(start, "truncated unicode escape"));
         }
-        let hex = &self.input[self.pos..self.pos + 4];
-        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(self.error("invalid unicode escape"));
+        let mut value: u16 = 0;
+        for offset in 0..4 {
+            let digit = match bytes[start + offset] {
+                byte @ b'0'..=b'9' => u16::from(byte - b'0'),
+                byte @ b'a'..=b'f' => u16::from(byte - b'a' + 10),
+                byte @ b'A'..=b'F' => u16::from(byte - b'A' + 10),
+                _ => return Err(self.error_at(start + offset, "invalid unicode escape")),
+            };
+            value = (value << 4) | digit;
         }
-        self.pos += 4;
-        u16::from_str_radix(hex, 16).map_err(|_| self.error("invalid unicode escape"))
+        self.pos = start + 4;
+        Ok(value)
     }
 
     fn parse_object(&mut self) -> Result<Value, String> {
@@ -413,10 +438,7 @@ mod tests {
         assert_eq!(value.get("count").and_then(Value::as_u64), Some(3));
         let items = value.get("items").and_then(Value::as_arr).unwrap();
         assert_eq!(items.len(), 2);
-        assert_eq!(
-            items[0].get("tags").unwrap().stringify(),
-            r#"["a","b"]"#
-        );
+        assert_eq!(items[0].get("tags").unwrap().stringify(), r#"["a","b"]"#);
         assert!(items[1].is_null());
     }
 
@@ -533,6 +555,83 @@ mod tests {
         ];
         for case in cases {
             assert!(Value::parse(case).is_err(), "expected error for {case:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_unicode_escapes_report_errors_without_panicking() {
+        let cases = [
+            r#""\u""#,
+            "\"\\u123",
+            r#""\u1""#,
+            r#""\u12g4""#,
+            r#""\uZZZZ""#,
+            r#""\u000éabc""#,
+            "\"café\\u12g4\"",
+            "\"café\\u000éabc\"",
+            "\"\\uD83D\\uDE0\"",
+            "\"\\uD83D\\uZZZZ\"",
+            "\"\\uD800\\u0041\"",
+            "\"\\uD83D\"",
+            "\"\\uDE00\"",
+        ];
+        for case in cases {
+            let error = Value::parse(case).expect_err(case);
+            assert!(
+                error.starts_with("invalid JSON at byte "),
+                "{case:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn surrogate_pairs_validate_strictly() {
+        assert_eq!(
+            Value::parse(r#""\uD83D\uDE00""#).unwrap().as_str(),
+            Some("😀")
+        );
+        assert_eq!(Value::parse(r#""\u0000""#).unwrap().as_str(), Some("\0"));
+        assert_eq!(
+            Value::parse(r#""\uFFFF""#).unwrap().as_str(),
+            Some("\u{ffff}")
+        );
+        for case in [
+            r#""\uD800""#,
+            r#""\uDFFF""#,
+            r#""\uD800\uD800""#,
+            r#""\uD800x""#,
+            r#""\uDC00\uD800""#,
+        ] {
+            assert!(Value::parse(case).is_err(), "expected error for {case:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_excessive_nesting_depth() {
+        let ok = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+        assert!(Value::parse(&ok).is_ok());
+        let bad = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+        let error = Value::parse(&bad).unwrap_err();
+        assert!(error.contains("nesting too deep"), "{error}");
+        let objects = format!("{}1{}", r#"{"a":"#.repeat(200), "}".repeat(200));
+        assert!(Value::parse(&objects).is_err());
+    }
+
+    #[test]
+    fn malformed_corpus_is_deterministic() {
+        let corpus = [
+            r#"{"a":"\u12g4"}"#,
+            r#"["\uD83D"]"#,
+            r#"{"a":"\u000éabc"}"#,
+            r#"{"a":[1,]}"#,
+            r#"{"a":tru}"#,
+            "\"\\u12\"",
+        ];
+        for input in corpus {
+            let first = Value::parse(input).unwrap_err();
+            let second = Value::parse(input).unwrap_err();
+            assert_eq!(first, second);
+            assert!(first.starts_with("invalid JSON at byte "), "{first}");
         }
     }
 }

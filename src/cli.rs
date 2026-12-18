@@ -19,7 +19,7 @@ flints <command> [--json]
   pr checks <REF> [--json] [--cwd PATH]
   pr comment <REF> --body-file PATH [--apply] [--json] [--cwd PATH]
   pr review <REF> --event approve|request-changes|comment --body-file PATH [--apply] [--json] [--cwd PATH]
-  pr reply <THREAD_ID> --body-file PATH [--apply] [--json]
+  pr reply <THREAD_ID> --body-file PATH [--apply] [--json] [--cwd PATH]
   context <issue|pr> <REF> [--json] [--cwd PATH]
   solve <issue|pr> <REF> [--json] [--cwd PATH]
   skill                        Print the agent usage skill (comment tone, commands, report format)
@@ -32,6 +32,9 @@ pub fn run(args: &[String], cwd: &Path, gh: &str) -> i32 {
     };
     match command.as_str() {
         "-h" | "--help" | "help" => {
+            if let Some(extra) = args.get(1) {
+                return usage_error(&format!("help: unexpected argument `{extra}`"));
+            }
             print!("{USAGE}");
             0
         }
@@ -245,9 +248,10 @@ fn run_pr(args: &[String], cwd: &Path, gh: &str) -> i32 {
             }
             Err(message) => usage_error(&message),
         },
-        "reply" => match parse_reply_args(args[1..].iter().cloned(), "pr reply") {
+        "reply" => match parse_reply_args(args[1..].iter().cloned(), "pr reply", cwd) {
             Ok(parsed) => emit_value(
-                features::actions::pr_reply(
+                features::actions::pr_reply_in(
+                    &parsed.repo_dir,
                     gh,
                     &parsed.thread_id,
                     &parsed.body_file,
@@ -375,32 +379,39 @@ fn parse_list_args(
     command: &str,
     base: &Path,
 ) -> Result<ListArgs, String> {
-    let mut repo_dir = base.to_path_buf();
-    let mut limit = 30;
+    let mut cwd: Option<PathBuf> = None;
+    let mut limit: Option<usize> = None;
     let mut json = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
-            "--cwd" => repo_dir = PathBuf::from(next_value(&mut args, command, "--cwd")?),
+            "--cwd" => {
+                let value = PathBuf::from(next_value(&mut args, command, "--cwd")?);
+                set_once(&mut cwd, value, command, "--cwd")?;
+            }
             "--limit" => {
                 let raw = next_value(&mut args, command, "--limit")?;
-                limit = parse_limit_for(command, &raw)?;
+                let value = parse_limit_for(command, &raw)?;
+                set_once(&mut limit, value, command, "--limit")?;
             }
             other => return Err(format!("{command}: unexpected argument `{other}`")),
         }
     }
     Ok(ListArgs {
-        repo_dir,
-        limit,
+        repo_dir: cwd.unwrap_or_else(|| base.to_path_buf()),
+        limit: limit.unwrap_or(30),
         json,
     })
 }
 
 fn parse_limit_for(command: &str, raw: &str) -> Result<usize, String> {
-    let value: u64 = raw.parse().map_err(|_| {
-        format!("{command}: --limit wants a whole number between 1 and 100, got `{raw}`")
-    })?;
-    Ok(value.clamp(1, 100) as usize)
+    let message =
+        || format!("{command}: --limit wants a whole number between 1 and 100, got `{raw}`");
+    let value: u64 = raw.parse().map_err(|_| message())?;
+    if !(1..=100).contains(&value) {
+        return Err(message());
+    }
+    Ok(value as usize)
 }
 
 fn parse_ref(raw: &str) -> Result<(Option<String>, u64), String> {
@@ -456,13 +467,16 @@ fn parse_ref_args(
     command: &str,
     base: &Path,
 ) -> Result<RefArgs, String> {
-    let mut repo_dir = base.to_path_buf();
+    let mut cwd: Option<PathBuf> = None;
     let mut json = false;
     let mut raw_ref: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
-            "--cwd" => repo_dir = PathBuf::from(next_value(&mut args, command, "--cwd")?),
+            "--cwd" => {
+                let value = PathBuf::from(next_value(&mut args, command, "--cwd")?);
+                set_once(&mut cwd, value, command, "--cwd")?;
+            }
             other if other.starts_with('-') => {
                 return Err(format!("{command}: unexpected argument `{other}`"))
             }
@@ -476,7 +490,7 @@ fn parse_ref_args(
     let raw = raw_ref.ok_or_else(|| format!("{command}: REF is required"))?;
     let (slug, number) = parse_ref_for(command, &raw)?;
     Ok(RefArgs {
-        repo_dir,
+        repo_dir: cwd.unwrap_or_else(|| base.to_path_buf()),
         number,
         slug,
         json,
@@ -494,7 +508,7 @@ fn parse_threads_args(
     base: &Path,
 ) -> Result<ThreadsArgs, String> {
     const COMMAND: &str = "pr threads";
-    let mut repo_dir = base.to_path_buf();
+    let mut cwd: Option<PathBuf> = None;
     let mut json = false;
     let mut unresolved = false;
     let mut outdated = false;
@@ -504,7 +518,10 @@ fn parse_threads_args(
             "--json" => json = true,
             "--unresolved" => unresolved = true,
             "--outdated" => outdated = true,
-            "--cwd" => repo_dir = PathBuf::from(next_value(&mut args, COMMAND, "--cwd")?),
+            "--cwd" => {
+                let value = PathBuf::from(next_value(&mut args, COMMAND, "--cwd")?);
+                set_once(&mut cwd, value, COMMAND, "--cwd")?;
+            }
             other if other.starts_with('-') => {
                 return Err(format!("{COMMAND}: unexpected argument `{other}`"))
             }
@@ -519,7 +536,7 @@ fn parse_threads_args(
     let (slug, number) = parse_ref_for(COMMAND, &raw)?;
     Ok(ThreadsArgs {
         parsed: RefArgs {
-            repo_dir,
+            repo_dir: cwd.unwrap_or_else(|| base.to_path_buf()),
             number,
             slug,
             json,
@@ -547,19 +564,25 @@ fn parse_diff_args(
     base: &Path,
 ) -> Result<DiffArgs, String> {
     const COMMAND: &str = "pr diff";
-    let mut repo_dir = base.to_path_buf();
+    let mut cwd: Option<PathBuf> = None;
     let mut json = false;
     let mut file: Option<String> = None;
-    let mut format = DiffFormat::Markdown;
+    let mut format: Option<DiffFormat> = None;
     let mut raw_ref: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
-            "--cwd" => repo_dir = PathBuf::from(next_value(&mut args, COMMAND, "--cwd")?),
-            "--file" => file = Some(next_value(&mut args, COMMAND, "--file")?),
+            "--cwd" => {
+                let value = PathBuf::from(next_value(&mut args, COMMAND, "--cwd")?);
+                set_once(&mut cwd, value, COMMAND, "--cwd")?;
+            }
+            "--file" => {
+                let value = next_value(&mut args, COMMAND, "--file")?;
+                set_once(&mut file, value, COMMAND, "--file")?;
+            }
             "--format" => {
                 let raw = next_value(&mut args, COMMAND, "--format")?;
-                format = match raw.as_str() {
+                let value = match raw.as_str() {
                     "patch" => DiffFormat::Patch,
                     "json" => DiffFormat::Json,
                     other => {
@@ -568,6 +591,7 @@ fn parse_diff_args(
                         ))
                     }
                 };
+                set_once(&mut format, value, COMMAND, "--format")?;
             }
             other if other.starts_with('-') => {
                 return Err(format!("{COMMAND}: unexpected argument `{other}`"))
@@ -580,10 +604,14 @@ fn parse_diff_args(
         }
     }
     let raw = raw_ref.ok_or_else(|| format!("{COMMAND}: REF is required"))?;
+    let format = format.unwrap_or(DiffFormat::Markdown);
+    if json && format == DiffFormat::Patch {
+        return Err(format!("{COMMAND}: --json conflicts with --format patch"));
+    }
     let (slug, number) = parse_ref_for(COMMAND, &raw)?;
     Ok(DiffArgs {
         parsed: RefArgs {
-            repo_dir,
+            repo_dir: cwd.unwrap_or_else(|| base.to_path_buf()),
             number,
             slug,
             json,
@@ -760,14 +788,18 @@ fn parse_close_args(
         },
     )?;
     let repo = ref_from(&raw, command, base)?;
-    let reason = raw
+    let raw_reason = raw
         .reason
         .ok_or_else(|| format!("{command}: --reason is required"))?;
-    if reason != "completed" && reason != "not_planned" {
-        return Err(format!(
-            "{command}: --reason wants `completed` or `not_planned`, got `{reason}`"
-        ));
-    }
+    let reason = features::actions::CloseReason::parse(&raw_reason)
+        .map_err(|failure| {
+            format!(
+                "{command}: --reason: {} (got `{raw_reason}`)",
+                failure.message
+            )
+        })?
+        .as_str()
+        .to_string();
     Ok(CloseArgs {
         repo,
         reason,
@@ -822,6 +854,7 @@ fn parse_review_args(
 }
 
 struct ReplyArgs {
+    repo_dir: PathBuf,
     thread_id: String,
     body_file: PathBuf,
     apply: bool,
@@ -831,21 +864,25 @@ struct ReplyArgs {
 fn parse_reply_args(
     args: impl Iterator<Item = String>,
     command: &str,
+    base: &Path,
 ) -> Result<ReplyArgs, String> {
     let raw = scan_flags(
         args,
         command,
         Allowed {
+            cwd: true,
             apply: true,
             body_file: true,
             ..Allowed::NONE
         },
     )?;
     let thread_id = one_positional(&raw.positionals, command, "THREAD_ID")?;
+    let repo_dir = repo_dir_for(&raw, base);
     let body_file = raw
         .body_file
         .ok_or_else(|| format!("{command}: --body-file is required"))?;
     Ok(ReplyArgs {
+        repo_dir,
         thread_id,
         body_file,
         apply: raw.apply,
@@ -881,7 +918,11 @@ fn parse_problem_args(
     let kind = match kind_raw.as_str() {
         "issue" => "issue",
         "pr" => "pr",
-        other => return Err(format!("{command}: KIND wants `issue` or `pr`, got `{other}`")),
+        other => {
+            return Err(format!(
+                "{command}: KIND wants `issue` or `pr`, got `{other}`"
+            ))
+        }
     };
     let raw_ref = positionals
         .next()
@@ -924,6 +965,9 @@ mod tests {
         assert_eq!(run_args(&["--help"]), 0);
         assert_eq!(run_args(&["-h"]), 0);
         assert_eq!(run_args(&["help"]), 0);
+        assert_eq!(run_args(&["help", "extra"]), 2);
+        assert_eq!(run_args(&["--help", "extra"]), 2);
+        assert_eq!(run_args(&["-h", "extra"]), 2);
         assert!(USAGE.contains("issue list"));
         assert!(USAGE.contains("issue show <REF>"));
         assert!(USAGE.contains("issue timeline <REF>"));
@@ -952,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn list_args_parse_clamp_and_reject_junk() {
+    fn list_args_validate_limit_and_reject_junk() {
         let base = Path::new("/tmp/herdr-flints");
         let parse = |raw: &[&str], command: &str| {
             parse_list_args(raw.iter().map(|arg| arg.to_string()), command, base)
@@ -961,22 +1005,33 @@ mod tests {
         assert_eq!(defaults.repo_dir, base.to_path_buf());
         assert_eq!(defaults.limit, 30);
         assert!(!defaults.json);
-        let parsed = parse(&["--limit", "0", "--cwd", "/srv/app", "--json"], "pr list").unwrap();
+        let parsed = parse(&["--limit", "1", "--cwd", "/srv/app", "--json"], "pr list").unwrap();
         assert_eq!(parsed.repo_dir, PathBuf::from("/srv/app"));
         assert_eq!(parsed.limit, 1);
         assert!(parsed.json);
-        assert_eq!(parse(&["--limit", "999"], "issue list").unwrap().limit, 100);
+        assert_eq!(parse(&["--limit", "100"], "issue list").unwrap().limit, 100);
         assert_eq!(parse(&["--limit", "15"], "pr list").unwrap().limit, 15);
+        assert!(parse(&["--limit", "0"], "issue list").is_err());
+        assert!(parse(&["--limit", "101"], "issue list").is_err());
+        assert!(parse(&["--limit", "999"], "issue list").is_err());
         assert!(parse(&["--limit", "nope"], "issue list").is_err());
         assert!(parse(&["--limit", "-1"], "pr list").is_err());
         assert!(parse(&["--limit"], "issue list").is_err());
+        assert!(parse(&["--limit", "5", "--limit", "6"], "issue list").is_err());
+        assert!(parse(&["--cwd", "/a", "--cwd", "/b"], "issue list").is_err());
         assert!(parse(&["--bogus"], "pr list").is_err());
+        assert_eq!(run_args(&["issue", "list", "--limit", "0"]), 2);
+        assert_eq!(run_args(&["issue", "list", "--limit", "101"]), 2);
         assert_eq!(run_args(&["issue", "list", "--limit", "nope"]), 2);
         assert_eq!(run_args(&["issue", "list", "--limit"]), 2);
+        assert_eq!(run_args(&["pr", "list", "--limit", "0"]), 2);
         assert_eq!(run_args(&["pr", "list", "--limit", "nope"]), 2);
         assert_eq!(run_args(&["pr", "list", "--limit"]), 2);
         assert_eq!(run_args(&["issue", "list", "--bogus"]), 2);
         assert_eq!(run_args(&["pr", "list", "--cwd"]), 2);
+        assert_eq!(run_args(&["pr", "list", "--cwd", "/a", "--cwd", "/b"]), 2);
+        let message = parse(&["--limit", "0"], "issue list").err().unwrap();
+        assert!(message.contains("between 1 and 100"), "{message}");
     }
 
     #[test]
@@ -1036,14 +1091,20 @@ mod tests {
         assert!(
             parse_threads_args(["--outdated"].iter().map(|arg| arg.to_string()), base).is_err()
         );
+        assert!(parse_threads_args(
+            ["12", "--cwd", "/a", "--cwd", "/b"]
+                .iter()
+                .map(|arg| arg.to_string()),
+            base
+        )
+        .is_err());
     }
 
     #[test]
     fn diff_flags_parse_and_validate_format() {
         let base = Path::new("/tmp/herdr-flints");
         let parse = |raw: &[&str]| parse_diff_args(raw.iter().map(|arg| arg.to_string()), base);
-        let parsed =
-            parse(&["ada/herdr#7", "--file", "src/main.rs", "--format", "patch"]).unwrap();
+        let parsed = parse(&["ada/herdr#7", "--file", "src/main.rs", "--format", "patch"]).unwrap();
         assert_eq!(parsed.parsed.number, 7);
         assert_eq!(parsed.file, Some("src/main.rs".to_string()));
         assert_eq!(parsed.format, DiffFormat::Patch);
@@ -1051,7 +1112,14 @@ mod tests {
         assert_eq!(parsed.format, DiffFormat::Json);
         let parsed = parse(&["7"]).unwrap();
         assert_eq!(parsed.format, DiffFormat::Markdown);
+        let parsed = parse(&["7", "--json", "--format", "json"]).unwrap();
+        assert!(parsed.parsed.json);
+        assert_eq!(parsed.format, DiffFormat::Json);
         assert!(parse(&["7", "--format", "xml"]).is_err());
+        assert!(parse(&["7", "--format", "patch", "--json"]).is_err());
+        assert!(parse(&["7", "--format", "patch", "--format", "json"]).is_err());
+        assert!(parse(&["7", "--file", "a", "--file", "b"]).is_err());
+        assert!(parse(&["7", "--cwd", "/a", "--cwd", "/b"]).is_err());
         assert!(parse(&["7", "--format"]).is_err());
         assert!(parse(&["7", "--file"]).is_err());
         assert!(parse(&["7", "--unknown"]).is_err());
@@ -1103,8 +1171,11 @@ mod tests {
         let parse = |raw: &[&str], command: &str| {
             parse_problem_args(raw.iter().map(|arg| arg.to_string()), command, base)
         };
-        let parsed = parse(&["pr", "ada/herdr#7", "--json", "--cwd", "/srv/app"], "context")
-            .unwrap();
+        let parsed = parse(
+            &["pr", "ada/herdr#7", "--json", "--cwd", "/srv/app"],
+            "context",
+        )
+        .unwrap();
         assert_eq!(parsed.kind, "pr");
         assert_eq!(parsed.number, 7);
         assert_eq!(parsed.slug, Some("ada/herdr".to_string()));
@@ -1138,7 +1209,15 @@ mod tests {
         assert_eq!(run_args(&["pr", "review"]), 2);
         assert_eq!(run_args(&["pr", "review", "12", "--event", "approve"]), 2);
         assert_eq!(
-            run_args(&["pr", "review", "12", "--event", "merge", "--body-file", "/tmp/b"]),
+            run_args(&[
+                "pr",
+                "review",
+                "12",
+                "--event",
+                "merge",
+                "--body-file",
+                "/tmp/b"
+            ]),
             2
         );
         assert_eq!(
@@ -1147,7 +1226,10 @@ mod tests {
         );
         assert_eq!(run_args(&["pr", "reply"]), 2);
         assert_eq!(run_args(&["pr", "reply", "T1"]), 2);
-        assert_eq!(run_args(&["pr", "reply", "T1", "--body-file", "/tmp/b", "--cwd", "/x"]), 2);
+        assert_eq!(
+            run_args(&["pr", "reply", "T1", "--body-file", "/tmp/b", "--cwd"]),
+            2
+        );
         assert_eq!(run_args(&["pr", "delta"]), 2);
         assert_eq!(run_args(&["pr", "delta", "12"]), 2);
         assert_eq!(run_args(&["handoff"]), 2);
@@ -1179,36 +1261,55 @@ mod tests {
         assert_eq!(comment.repo.repo_dir, PathBuf::from("/srv/app"));
         assert!(parse_comment(&["#7"], "issue comment").is_err());
         assert!(parse_comment(&["--body-file", "/tmp/b"], "pr comment").is_err());
-        assert!(
-            parse_comment(&["#7", "--body-file", "/tmp/b", "--body-file", "/tmp/c"], "pr comment")
-                .is_err()
-        );
-        assert!(
-            parse_comment(&["#7", "--body-file", "/tmp/b", "--reason", "completed"], "pr comment")
-                .is_err()
-        );
+        assert!(parse_comment(
+            &["#7", "--body-file", "/tmp/b", "--body-file", "/tmp/c"],
+            "pr comment"
+        )
+        .is_err());
+        assert!(parse_comment(
+            &["#7", "--body-file", "/tmp/b", "--reason", "completed"],
+            "pr comment"
+        )
+        .is_err());
 
         let parse_close = |raw: &[&str]| {
             parse_close_args(raw.iter().map(|arg| arg.to_string()), "issue close", base)
         };
-        let close = parse_close(&["12", "--reason", "not_planned", "--comment-file", "/tmp/c.md"])
-            .unwrap();
+        let close = parse_close(&[
+            "12",
+            "--reason",
+            "not_planned",
+            "--comment-file",
+            "/tmp/c.md",
+        ])
+        .unwrap();
         assert_eq!(close.repo.number, 12);
         assert_eq!(close.reason, "not_planned");
         assert_eq!(close.comment_file, Some(PathBuf::from("/tmp/c.md")));
         assert!(!close.apply);
         assert!(parse_close(&["12", "--reason", "done"]).is_err());
+        assert!(parse_close(&["12", "--reason", "not planned"]).is_err());
+        assert!(parse_close(&["12", "--reason", "duplicate"]).is_err());
         assert!(parse_close(&["12"]).is_err());
         assert!(parse_close(&["--reason", "completed"]).is_err());
         assert!(parse_close(&["12", "--reason", "completed", "--reason", "completed"]).is_err());
         assert!(parse_close(&["12", "--reason", "completed", "--body-file", "/tmp/b"]).is_err());
+        assert!(
+            parse_close(&["12", "--reason", "completed", "--cwd", "/a", "--cwd", "/b"]).is_err()
+        );
 
         let parse_review = |raw: &[&str]| {
             parse_review_args(raw.iter().map(|arg| arg.to_string()), "pr review", base)
         };
-        let review =
-            parse_review(&["#3", "--event", "request-changes", "--body-file", "/tmp/r.md", "--apply"])
-                .unwrap();
+        let review = parse_review(&[
+            "#3",
+            "--event",
+            "request-changes",
+            "--body-file",
+            "/tmp/r.md",
+            "--apply",
+        ])
+        .unwrap();
         assert_eq!(review.event, "request-changes");
         assert_eq!(review.body_file, PathBuf::from("/tmp/r.md"));
         assert!(review.apply);
@@ -1217,15 +1318,35 @@ mod tests {
         assert!(parse_review(&["#3", "--event", "merge", "--body-file", "/tmp/r.md"]).is_err());
 
         let parse_reply = |raw: &[&str]| {
-            parse_reply_args(raw.iter().map(|arg| arg.to_string()), "pr reply")
+            parse_reply_args(raw.iter().map(|arg| arg.to_string()), "pr reply", base)
         };
-        let reply = parse_reply(&["THREAD_1", "--body-file", "/tmp/x.md", "--apply", "--json"])
-            .unwrap();
+        let reply = parse_reply(&[
+            "THREAD_1",
+            "--body-file",
+            "/tmp/x.md",
+            "--apply",
+            "--json",
+            "--cwd",
+            "/srv/app",
+        ])
+        .unwrap();
         assert_eq!(reply.thread_id, "THREAD_1");
         assert_eq!(reply.body_file, PathBuf::from("/tmp/x.md"));
+        assert_eq!(reply.repo_dir, PathBuf::from("/srv/app"));
         assert!(reply.apply && reply.json);
+        let defaulted = parse_reply(&["THREAD_1", "--body-file", "/tmp/x.md"]).unwrap();
+        assert_eq!(defaulted.repo_dir, base.to_path_buf());
         assert!(parse_reply(&["THREAD_1"]).is_err());
         assert!(parse_reply(&["--body-file", "/tmp/x.md"]).is_err());
-        assert!(parse_reply(&["T", "--body-file", "/tmp/x.md", "--cwd", "/srv/app"]).is_err());
+        assert!(parse_reply(&[
+            "T",
+            "--body-file",
+            "/tmp/x.md",
+            "--cwd",
+            "/a",
+            "--cwd",
+            "/b"
+        ])
+        .is_err());
     }
 }

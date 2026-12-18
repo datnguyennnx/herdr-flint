@@ -4,17 +4,33 @@ use crate::jsonval::{self, Value};
 use crate::repo::{Failure, Repo};
 
 const MAX_REFS: usize = 20;
+const MAX_CROSS_REPO_REFS: usize = 10;
 
 pub fn empty() -> (Value, Value) {
-    (jsonval::arr(Vec::new()), counts_json(0, 0, 0, false))
+    (
+        jsonval::arr(Vec::new()),
+        counts_json_with(0, 0, 0, false, Vec::new(), Vec::new()),
+    )
 }
 
-fn counts_json(total: u64, issues: u64, prs: u64, truncated: bool) -> Value {
+fn counts_json_with(
+    total: u64,
+    issues: u64,
+    prs: u64,
+    truncated: bool,
+    warnings: Vec<String>,
+    errors: Vec<Value>,
+) -> Value {
     jsonval::obj(vec![
         ("total", jsonval::number(total)),
         ("issues", jsonval::number(issues)),
         ("prs", jsonval::number(prs)),
         ("truncated", Value::Bool(truncated)),
+        (
+            "warnings",
+            jsonval::arr(warnings.into_iter().map(jsonval::string).collect()),
+        ),
+        ("errors", jsonval::arr(errors)),
     ])
 }
 
@@ -31,6 +47,8 @@ struct Collector {
     truncated: bool,
     root_slug: String,
     root_number: u64,
+    warnings: Vec<String>,
+    errors: Vec<Value>,
 }
 
 impl Collector {
@@ -40,7 +58,22 @@ impl Collector {
             truncated: false,
             root_slug,
             root_number,
+            warnings: Vec::new(),
+            errors: Vec::new(),
         }
+    }
+
+    fn record_error(&mut self, stage: &str, kind: &str, message: &str) {
+        let classified = classify_error(kind, message);
+        let clean = super::sanitize_inline(message, 300);
+        self.errors.push(jsonval::obj(vec![
+            ("stage", jsonval::string(stage)),
+            ("kind", jsonval::string(classified)),
+            ("message", jsonval::string(clean.clone())),
+        ]));
+        self.warnings.push(format!(
+            "references: {stage} failed ({classified}): {clean}"
+        ));
     }
 
     fn add(&mut self, slug: Option<String>, number: u64, relation: &str, source: &str) {
@@ -48,7 +81,9 @@ impl Collector {
             return;
         }
         let slug = slug.unwrap_or_else(|| self.root_slug.clone());
-        if slug.is_empty() || (slug == self.root_slug && number == self.root_number) {
+        if slug.is_empty()
+            || (slug.eq_ignore_ascii_case(&self.root_slug) && number == self.root_number)
+        {
             return;
         }
         let entry = jsonval::obj(vec![
@@ -58,7 +93,7 @@ impl Collector {
         if let Some(edge) = self
             .edges
             .iter_mut()
-            .find(|edge| edge.slug == slug && edge.number == number)
+            .find(|edge| edge.slug.eq_ignore_ascii_case(&slug) && edge.number == number)
         {
             let duplicate = edge.relations.iter().any(|existing| {
                 existing.get_str("type") == Some(relation)
@@ -73,6 +108,17 @@ impl Collector {
             self.truncated = true;
             return;
         }
+        if !slug.eq_ignore_ascii_case(&self.root_slug) {
+            let cross_repo = self
+                .edges
+                .iter()
+                .filter(|edge| !edge.slug.eq_ignore_ascii_case(&self.root_slug))
+                .count();
+            if cross_repo >= MAX_CROSS_REPO_REFS {
+                self.truncated = true;
+                return;
+            }
+        }
         self.edges.push(Edge {
             slug,
             number,
@@ -83,12 +129,39 @@ impl Collector {
     }
 }
 
-pub fn resolve(
-    repo: &Repo,
-    gh: &str,
-    kind: &str,
-    root: &Value,
-) -> Result<(Value, Value), Failure> {
+fn classify_error(kind: &str, message: &str) -> &'static str {
+    if kind == "missing" || kind == "parse" {
+        return if kind == "missing" {
+            "missing"
+        } else {
+            "parse"
+        };
+    }
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("rate limit") || lower.contains("secondary rate") || lower.contains("429") {
+        return "rate_limit";
+    }
+    if kind == "auth"
+        || lower.contains("auth")
+        || lower.contains("permission")
+        || lower.contains("forbidden")
+        || lower.contains("401")
+        || lower.contains("403")
+    {
+        return "permission";
+    }
+    if kind == "gh_missing"
+        || lower.contains("not found")
+        || lower.contains("404")
+        || lower.contains("could not resolve")
+        || lower.contains("no such")
+    {
+        return "missing";
+    }
+    "other"
+}
+
+pub fn resolve(repo: &Repo, gh: &str, kind: &str, root: &Value) -> Result<(Value, Value), Failure> {
     let root_slug = repo.slug();
     let root_number = root
         .get("subject")
@@ -111,40 +184,66 @@ pub fn resolve(
             repo.slug(),
             root_number
         );
-        if let Ok(raw) = gh::api_pages(gh, &endpoint) {
-            if let Ok(value) = Value::parse(&raw) {
-                if let Some(events) = value.as_arr() {
-                    collect_timeline(&mut collector, events, &root_slug);
+        match gh::api_pages(gh, &endpoint) {
+            Ok(raw) => match Value::parse(&raw) {
+                Ok(value) => {
+                    if let Some(events) = value.as_arr() {
+                        collect_timeline(&mut collector, events, &root_slug);
+                    } else {
+                        collector.record_error(
+                            "timeline",
+                            "parse",
+                            "timeline response was not a JSON array",
+                        );
+                    }
                 }
-            }
+                Err(error) => collector.record_error("timeline", "parse", &error),
+            },
+            Err(error) => collector.record_error("timeline", error.kind, &error.message),
         }
     }
     collect_text_refs(&mut collector, root, kind);
     if collector.edges.is_empty() {
-        return Ok(empty());
+        if collector.truncated {
+            collector
+                .warnings
+                .push("references: list truncated by reference limits".to_string());
+        }
+        return Ok((
+            jsonval::arr(Vec::new()),
+            counts_json_with(
+                0,
+                0,
+                0,
+                collector.truncated,
+                collector.warnings,
+                collector.errors,
+            ),
+        ));
     }
     let query = build_query(&collector.edges);
     let body = gh::graphql(gh, &query, ".data").map_err(Failure::from)?;
     let response = Value::parse(&body)
         .map_err(|error| Failure::new("parse", format!("references: {error}")))?;
     if response.as_obj().is_none() {
-        return Err(Failure::new(
-            "parse",
-            "references: expected a JSON object",
-        ));
+        return Err(Failure::new("parse", "references: expected a JSON object"));
     }
     let mut refs = Vec::new();
     let mut issues = 0u64;
     let mut prs = 0u64;
+    let mut missing = Vec::new();
     for (index, edge) in collector.edges.iter().enumerate() {
         let alias = format!("q{index}");
         let Some(node) = response.get(&alias) else {
+            missing.push(index);
             continue;
         };
         let Some(item) = node.get("item") else {
+            missing.push(index);
             continue;
         };
         if item.as_obj().is_none() {
+            missing.push(index);
             continue;
         }
         let kind = if item.get_str("__typename") == Some("PullRequest") {
@@ -159,10 +258,29 @@ pub fn resolve(
         }
         refs.push(build_ref(kind, edge, item));
     }
+    for index in missing {
+        collector.record_error(
+            "graphql",
+            "missing",
+            &format!("reference q{index} was not returned (missing or inaccessible)"),
+        );
+    }
+    if collector.truncated {
+        collector
+            .warnings
+            .push("references: list truncated by reference limits".to_string());
+    }
     let total = refs.len() as u64;
     Ok((
         jsonval::arr(refs),
-        counts_json(total, issues, prs, collector.truncated),
+        counts_json_with(
+            total,
+            issues,
+            prs,
+            collector.truncated,
+            collector.warnings,
+            collector.errors,
+        ),
     ))
 }
 
@@ -225,7 +343,8 @@ fn collect_text_refs(collector: &mut Collector, root: &Value, kind: &str) {
     let body = if kind == "issue" {
         root.get("issue").and_then(|issue| issue.get_str("body"))
     } else {
-        root.get("subject").and_then(|subject| subject.get_str("body"))
+        root.get("subject")
+            .and_then(|subject| subject.get_str("body"))
     };
     if let Some(body) = body {
         scan_into(collector, body, "body");
@@ -313,7 +432,9 @@ fn build_query(edges: &[Edge]) -> String {
 
 fn build_ref(kind: &str, edge: &Edge, item: &Value) -> Value {
     let number = item.get_u64("number").unwrap_or(edge.number);
-    let author = item.get("author").and_then(|author| author.get_str("login"));
+    let author = item
+        .get("author")
+        .and_then(|author| author.get_str("login"));
     let mut fields: Vec<(&str, Value)> = vec![
         ("kind", jsonval::string(kind)),
         ("repo", jsonval::string(edge.slug.as_str())),
@@ -401,13 +522,21 @@ fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 
 pub fn scan_text_refs(text: &str) -> Vec<(Option<String>, u64)> {
     let mut refs = Vec::new();
-    let mut in_fence = false;
+    let mut fence: Option<(char, usize)> = None;
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
+        let (indent_bytes, indent_cols) = leading_indent(line);
+        let trimmed = &line[indent_bytes..];
+        if let Some((marker, min_len)) = fence {
+            if indent_cols <= 3 && fence_close(trimmed, marker, min_len) {
+                fence = None;
+            }
             continue;
         }
-        if in_fence {
+        if indent_cols >= 4 {
+            continue;
+        }
+        if let Some(opening) = fence_open(trimmed) {
+            fence = Some(opening);
             continue;
         }
         scan_line(line, &mut refs);
@@ -415,33 +544,78 @@ pub fn scan_text_refs(text: &str) -> Vec<(Option<String>, u64)> {
     refs
 }
 
+fn leading_indent(line: &str) -> (usize, usize) {
+    let mut bytes = 0usize;
+    let mut cols = 0usize;
+    for character in line.chars() {
+        match character {
+            ' ' => {
+                bytes += 1;
+                cols += 1;
+            }
+            '\t' => {
+                bytes += 1;
+                cols += 4;
+            }
+            _ => break,
+        }
+    }
+    (bytes, cols)
+}
+
+fn fence_open(trimmed: &str) -> Option<(char, usize)> {
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let run = trimmed
+        .chars()
+        .take_while(|character| *character == first)
+        .count();
+    if run < 3 {
+        return None;
+    }
+    if first == '`' && trimmed[run..].contains('`') {
+        return None;
+    }
+    Some((first, run))
+}
+
+fn fence_close(trimmed: &str, marker: char, min_len: usize) -> bool {
+    let run = trimmed
+        .chars()
+        .take_while(|character| *character == marker)
+        .count();
+    run >= min_len && trimmed[run..].trim().is_empty()
+}
+
 fn scan_line(line: &str, refs: &mut Vec<(Option<String>, u64)>) {
     let bytes = line.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
         let byte = bytes[index];
-        if byte == b'h' || byte == b'H' {
+        if (byte == b'h' || byte == b'H') && boundary_before(line, index) {
             if let Some((slug, number, end)) = match_url(line, index) {
                 push_ref(refs, Some(slug), number);
                 index = end;
                 continue;
             }
         }
-        if is_slug_char(byte) && boundary_before(bytes, index) {
+        if is_slug_char(byte) && boundary_before(line, index) {
             if let Some((slug, number, end)) = match_slug_ref(line, index) {
                 push_ref(refs, Some(slug), number);
                 index = end;
                 continue;
             }
         }
-        if (byte == b'g' || byte == b'G') && boundary_before(bytes, index) {
+        if (byte == b'g' || byte == b'G') && boundary_before(line, index) {
             if let Some((number, end)) = match_gh_ref(line, index) {
                 push_ref(refs, None, number);
                 index = end;
                 continue;
             }
         }
-        if byte == b'#' && boundary_before(bytes, index) {
+        if byte == b'#' && boundary_before(line, index) {
             if let Some((number, end)) = match_hash_ref(line, index) {
                 push_ref(refs, None, number);
                 index = end;
@@ -456,9 +630,16 @@ fn push_ref(refs: &mut Vec<(Option<String>, u64)>, slug: Option<String>, number:
     if number == 0 {
         return;
     }
-    let entry = (slug, number);
-    if !refs.contains(&entry) {
-        refs.push(entry);
+    let duplicate = refs.iter().any(|(existing_slug, existing_number)| {
+        *existing_number == number
+            && match (existing_slug, &slug) {
+                (None, None) => true,
+                (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+                _ => false,
+            }
+    });
+    if !duplicate {
+        refs.push((slug, number));
     }
 }
 
@@ -489,7 +670,7 @@ fn match_url(line: &str, index: usize) -> Option<(String, u64, usize)> {
     let after = strip_prefix_ci(rest, "/issues/").or_else(|| strip_prefix_ci(rest, "/pull/"))?;
     let (number, digits) = leading_number(after)?;
     let end = line.len() - after.len() + digits;
-    if !clean_end(line.as_bytes(), end) {
+    if !clean_end(line, end) {
         return None;
     }
     Some((format!("{owner}/{repo}"), number, end))
@@ -519,7 +700,7 @@ fn match_slug_ref(line: &str, index: usize) -> Option<(String, u64, usize)> {
     let after = &rest[repo_end + 1..];
     let (number, digits) = leading_number(after)?;
     let end = line.len() - after.len() + digits;
-    if !clean_end(line.as_bytes(), end) {
+    if !clean_end(line, end) {
         return None;
     }
     Some((format!("{owner}/{repo}"), number, end))
@@ -530,7 +711,7 @@ fn match_gh_ref(line: &str, index: usize) -> Option<(u64, usize)> {
     let after = strip_prefix_ci(rest, "gh-")?;
     let (number, digits) = leading_number(after)?;
     let end = line.len() - after.len() + digits;
-    if !clean_end(line.as_bytes(), end) {
+    if !clean_end(line, end) {
         return None;
     }
     Some((number, end))
@@ -540,7 +721,7 @@ fn match_hash_ref(line: &str, index: usize) -> Option<(u64, usize)> {
     let after = &line[index + 1..];
     let (number, digits) = leading_number(after)?;
     let end = index + 1 + digits;
-    if !clean_end(line.as_bytes(), end) {
+    if !clean_end(line, end) {
         return None;
     }
     Some((number, end))
@@ -553,7 +734,10 @@ fn leading_number(text: &str) -> Option<(u64, usize)> {
     let mut overflow = false;
     while index < bytes.len() && bytes[index].is_ascii_digit() {
         let digit = u64::from(bytes[index] - b'0');
-        match value.checked_mul(10).and_then(|next| next.checked_add(digit)) {
+        match value
+            .checked_mul(10)
+            .and_then(|next| next.checked_add(digit))
+        {
             Some(next) => value = next,
             None => overflow = true,
         }
@@ -569,20 +753,19 @@ fn is_slug_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
 }
 
-fn boundary_before(bytes: &[u8], index: usize) -> bool {
-    match index.checked_sub(1).and_then(|previous| bytes.get(previous)) {
+fn boundary_before(line: &str, index: usize) -> bool {
+    match line[..index].chars().next_back() {
         None => true,
-        Some(&previous) => {
-            !(previous.is_ascii_alphanumeric()
-                || matches!(previous, b'_' | b'.' | b'-' | b'/' | b'#' | b'@'))
+        Some(previous) => {
+            !(previous.is_alphanumeric() || matches!(previous, '_' | '.' | '-' | '/' | '#' | '@'))
         }
     }
 }
 
-fn clean_end(bytes: &[u8], end: usize) -> bool {
-    match bytes.get(end) {
+fn clean_end(line: &str, end: usize) -> bool {
+    match line[end..].chars().next() {
         None => true,
-        Some(&next) => !(next.is_ascii_alphanumeric() || next == b'_'),
+        Some(next) => !(next.is_alphanumeric() || next == '_'),
     }
 }
 
@@ -622,6 +805,104 @@ mod tests {
     }
 
     #[test]
+    fn scan_requires_url_boundary_and_unicode_ref_boundary() {
+        assert!(scan_text_refs("xhttps://github.com/ada/herdr/issues/1").is_empty());
+        assert!(scan_text_refs("(https://github.com/ada/herdr/issues/1)").len() == 1);
+        assert!(scan_text_refs("#12é").is_empty());
+        assert!(scan_text_refs("é#12").is_empty());
+        assert_eq!(scan_text_refs("see #12, please"), vec![(None, 12)]);
+    }
+
+    #[test]
+    fn scan_skips_tilde_and_indented_fences_and_code_blocks() {
+        let text = "~~~\n#1 ada/herdr#2\n~~~\n    #3\n\t#4\n   ```\n#5\n   ```\n#6";
+        assert_eq!(scan_text_refs(text), vec![(None, 6)]);
+    }
+
+    #[test]
+    fn scan_dedupes_slugs_case_insensitively() {
+        assert_eq!(
+            scan_text_refs("Ada/Herdr#7 ada/herdr#7 ADA/HERDR#7"),
+            vec![(Some("Ada/Herdr".to_string()), 7)]
+        );
+    }
+
+    #[test]
+    fn collector_caps_cross_repo_refs() {
+        let mut collector = Collector::new("ada/herdr".to_string(), 1);
+        collector.add(Some("Ada/Herdr".to_string()), 2, "mentioned", "body");
+        for number in 1..=30u64 {
+            collector.add(
+                Some(format!("other/repo{}", number % 3)),
+                number,
+                "mentioned",
+                "body",
+            );
+            collector.add(Some("ADA/HERDR".to_string()), 2, "mentioned", "comment");
+        }
+        let cross_repo = collector
+            .edges
+            .iter()
+            .filter(|edge| !edge.slug.eq_ignore_ascii_case("ada/herdr"))
+            .count();
+        assert!(cross_repo <= MAX_CROSS_REPO_REFS);
+        assert!(collector.truncated);
+        assert_eq!(
+            collector
+                .edges
+                .iter()
+                .find(|edge| edge.slug.eq_ignore_ascii_case("ada/herdr") && edge.number == 2)
+                .unwrap()
+                .relations
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn resolve_preserves_refs_when_timeline_fetch_fails() {
+        let response = r#"{"q0":{"item":{"__typename":"Issue","number":9,"title":"Related","state":"OPEN","stateReason":null,"url":"https://github.com/ada/herdr/issues/9","updatedAt":"2026-01-03T00:00:00Z","author":{"login":"bob"},"labels":{"nodes":[]}}}}"#;
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *graphql*) printf '%s' '{response}' ;;\n  *timeline*) echo 'API rate limit exceeded' >&2; exit 1 ;;\n  *) exit 1 ;;\nesac\n"
+        );
+        let gh = FakeGh::new("problem-refs-partial", &script);
+        let repo = repo::sample();
+        let root = Value::parse(
+            r#"{"subject":{"repo":"ada/herdr","number":7,"body":"see #9"},"conversation":{"comments":[],"reviews":[]},"links":{"closingIssues":[]}}"#,
+        )
+        .unwrap();
+        let (refs, counts) = resolve(&repo, gh.path.to_str().unwrap(), "pr", &root).unwrap();
+        assert_eq!(refs.as_arr().map(|items| items.len()), Some(1));
+        let errors = counts.get("errors").unwrap().as_arr().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].get_str("stage"), Some("timeline"));
+        assert_eq!(errors[0].get_str("kind"), Some("rate_limit"));
+        let warnings = counts.get("warnings").unwrap().as_arr().unwrap();
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("rate_limit")));
+    }
+
+    #[test]
+    fn classify_error_distinguishes_missing_permission_and_rate_limit() {
+        assert_eq!(classify_error("gh_missing", "gh not found"), "missing");
+        assert_eq!(
+            classify_error("gh_failed", "HTTP 404: Not Found"),
+            "missing"
+        );
+        assert_eq!(classify_error("auth", "Run gh auth login"), "permission");
+        assert_eq!(
+            classify_error("gh_failed", "HTTP 403: Forbidden"),
+            "permission"
+        );
+        assert_eq!(
+            classify_error("gh_failed", "API rate limit exceeded"),
+            "rate_limit"
+        );
+        assert_eq!(classify_error("gh_failed", "boom"), "other");
+    }
+
+    #[test]
     fn resolve_merges_edges_and_returns_previews() {
         let response = r#"{"q0":{"item":{"__typename":"PullRequest","number":9,"title":"Fix","state":"OPEN","isDraft":false,"url":"https://github.com/ada/herdr/pull/9","updatedAt":"2026-01-03T00:00:00Z","author":{"login":"bob"},"labels":{"nodes":[{"name":"bug","color":"ff0000"}]},"additions":14,"deletions":3,"changedFiles":2,"reviewDecision":"APPROVED","mergeable":"MERGEABLE","headRefName":"fix","baseRefName":"main"}}}"#;
         let script = format!("#!/bin/sh\nprintf '%s' '{response}'\n");
@@ -631,8 +912,7 @@ mod tests {
             r#"{"subject":{"repo":"ada/herdr","number":7},"issue":{"body":"fixed in ada/herdr#9"},"links":{"linkedPullRequests":[{"number":9,"url":"https://github.com/ada/herdr/pull/9"}]},"conversation":{"comments":[],"timeline":[]}}"#,
         )
         .unwrap();
-        let (refs, counts) =
-            resolve(&repo, gh.path.to_str().unwrap(), "issue", &root).unwrap();
+        let (refs, counts) = resolve(&repo, gh.path.to_str().unwrap(), "issue", &root).unwrap();
         let items = refs.as_arr().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].get_str("kind"), Some("pr"));
@@ -640,7 +920,10 @@ mod tests {
         assert_eq!(items[0].get_u64("additions"), Some(14));
         assert_eq!(items[0].get_str("relation"), Some("linked-pull-request"));
         assert_eq!(items[0].get_str("source"), Some("links"));
-        assert_eq!(items[0].get("relations").unwrap().as_arr().unwrap().len(), 2);
+        assert_eq!(
+            items[0].get("relations").unwrap().as_arr().unwrap().len(),
+            2
+        );
         assert_eq!(counts.get_u64("total"), Some(1));
         assert_eq!(counts.get_u64("prs"), Some(1));
         assert_eq!(counts.get_u64("issues"), Some(0));

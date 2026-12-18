@@ -1,0 +1,11 @@
+{
+  "name": "herdr-flints",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Herdr app mod for solving GitHub issues and pull requests with CLI agents",
+  "license": "MIT",
+  "scripts": {
+    "test:js": "node --test tests/js/*.test.mjs"
+  }
+}

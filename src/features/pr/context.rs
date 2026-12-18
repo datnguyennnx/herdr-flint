@@ -3,34 +3,102 @@ use crate::features::problem::refs;
 use crate::gh;
 use crate::json::escape;
 use crate::jsonval::{arr, number as num, obj, opt_str, string, Value};
-use crate::repo::{self, Failure};
+use crate::repo::{self, Failure, Repo};
 use std::path::Path;
+
+const MAX_PAGES: usize = 3;
+const BODY_MAX_CHARS: usize = 20_000;
+const THREAD_NODES: &str = r#"nodes {
+    id isResolved isOutdated path line originalLine startLine diffSide
+    comments(first: 50) { pageInfo { hasNextPage endCursor } nodes { id author { login } body createdAt updatedAt url authorAssociation diffHunk path line originalLine commit { oid } replyTo { id } pullRequestReview { id state } } }
+  }"#;
+const CHECK_NODES: &str = r#"nodes {
+    __typename
+    ... on CheckRun { name status conclusion detailsUrl startedAt completedAt }
+    ... on StatusContext { context state targetUrl description createdAt }
+  }"#;
 
 pub fn snapshot(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure> {
     let repo = repo::resolve(repo_dir)?;
+    snapshot_for(&repo, gh, number)
+}
+
+fn snapshot_for(repo: &Repo, gh: &str, number: u64) -> Result<Value, Failure> {
     let slug = repo.slug();
     let query = graphql_pr_query(&repo.owner, &repo.name, number);
+    let body = gh::graphql(gh, &query, ".data.repository.pullRequest").map_err(Failure::from)?;
+    let pr = parse_pr_json(&body, number, &slug)?;
+
+    let mut warnings: Vec<String> = Vec::new();
+    let (labels_nodes, labels_meta) = paginate_connection(
+        pr.get("labels").cloned(),
+        gh,
+        "labels",
+        &mut warnings,
+        |cursor| {
+            (
+                labels_page_query(&repo.owner, &repo.name, number, cursor),
+                ".data.repository.pullRequest.labels".to_string(),
+            )
+        },
+    );
+    let (closing_nodes, closing_meta) = paginate_connection(
+        pr.get("closingIssuesReferences").cloned(),
+        gh,
+        "closing issues",
+        &mut warnings,
+        |cursor| {
+            (
+                closing_issues_page_query(&repo.owner, &repo.name, number, cursor),
+                ".data.repository.pullRequest.closingIssuesReferences".to_string(),
+            )
+        },
+    );
+    let (mut thread_nodes, threads_meta) = paginate_connection(
+        pr.get("reviewThreads").cloned(),
+        gh,
+        "review threads",
+        &mut warnings,
+        |cursor| {
+            (
+                review_threads_page_query(&repo.owner, &repo.name, number, cursor),
+                ".data.repository.pullRequest.reviewThreads".to_string(),
+            )
+        },
+    );
+    let comments_meta = paginate_thread_comments(gh, &mut thread_nodes, &mut warnings);
+    let (check_nodes, checks_meta) = paginate_connection(
+        pr.get("statusCheckRollup")
+            .and_then(|rollup| rollup.get("contexts"))
+            .cloned(),
+        gh,
+        "checks",
+        &mut warnings,
+        |cursor| {
+            (
+                checks_page_query(&repo.owner, &repo.name, number, cursor),
+                ".data.repository.pullRequest.statusCheckRollup.contexts".to_string(),
+            )
+        },
+    );
+
     let comments_url = format!("repos/{slug}/issues/{number}/comments?per_page=100");
     let reviews_url = format!("repos/{slug}/pulls/{number}/reviews?per_page=100");
     let commits_url = format!("repos/{slug}/pulls/{number}/commits?per_page=100");
-    let (pr, comments, reviews, commits_value, files) =
-        std::thread::scope(|scope| -> Result<_, Failure> {
-            let core = scope.spawn(|| {
-                let body = gh::graphql(gh, &query, ".data.repository.pullRequest")
-                    .map_err(Failure::from)?;
-                parse_pr_json(&body, number, &slug)
-            });
-            let comments = scope.spawn(|| rest_array(gh, &comments_url, "comments"));
-            let reviews = scope.spawn(|| rest_array(gh, &reviews_url, "reviews"));
-            let commits_handle = scope.spawn(|| rest_array(gh, &commits_url, "commits"));
-            let files_handle = scope.spawn(|| diff::files(&repo, gh, number));
-            let pr = join(core, "pull request");
-            let comments = join(comments, "comments");
-            let reviews = join(reviews, "reviews");
-            let commits = join(commits_handle, "commits");
-            let files = join(files_handle, "files");
-            Ok((pr?, comments?, reviews?, commits?, files?))
-        })?;
+    let (comments_result, reviews_result) = std::thread::scope(|scope| {
+        let comments = scope.spawn(|| rest_array(gh, &comments_url, "comments"));
+        let reviews = scope.spawn(|| rest_array(gh, &reviews_url, "reviews"));
+        (join(comments, "comments"), join(reviews, "reviews"))
+    });
+    let comments = optional_value(comments_result, "comments", &mut warnings);
+    let reviews = optional_value(reviews_result, "reviews", &mut warnings);
+    let (commits_result, files_result) = std::thread::scope(|scope| {
+        let commits = scope.spawn(|| rest_array(gh, &commits_url, "commits"));
+        let files = scope.spawn(|| diff::files_summary(repo, gh, number));
+        (join(commits, "commits"), join(files, "files"))
+    });
+    let commits_value = optional_value(commits_result, "commits", &mut warnings);
+    let files = optional_value(files_result, "files", &mut warnings);
 
     let subject = obj(vec![
         ("repo", string(slug.as_str())),
@@ -40,8 +108,11 @@ pub fn snapshot(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure
         ("body", field(&pr, "body")),
         ("state", field(&pr, "state")),
         ("isDraft", field(&pr, "isDraft")),
-        ("author", opt_str(pr.get("author").and_then(|a| a.get_str("login")))),
-        ("labels", nodes_of(&pr, "labels")),
+        (
+            "author",
+            opt_str(pr.get("author").and_then(|a| a.get_str("login"))),
+        ),
+        ("labels", arr(labels_nodes)),
         ("createdAt", field(&pr, "createdAt")),
         ("updatedAt", field(&pr, "updatedAt")),
     ]);
@@ -51,31 +122,63 @@ pub fn snapshot(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure
         ("repo", string(repo.name.as_str())),
     ]);
     let maintainer = obj([
-        "reviewDecision", "mergeable", "mergeStateStatus", "headRefName", "baseRefName",
-        "headRefOid", "baseRefOid", "additions", "deletions", "changedFiles",
+        "reviewDecision",
+        "mergeable",
+        "mergeStateStatus",
+        "headRefName",
+        "baseRefName",
+        "headRefOid",
+        "baseRefOid",
+        "additions",
+        "deletions",
+        "changedFiles",
     ]
     .into_iter()
     .map(|key| (key, field(&pr, key)))
     .collect());
+    let truncated = labels_meta.has_more
+        || closing_meta.has_more
+        || threads_meta.has_more
+        || comments_meta.has_more
+        || checks_meta.has_more;
+    let pagination = obj(vec![
+        ("labels", labels_meta.json()),
+        ("closingIssues", closing_meta.json()),
+        ("reviewThreads", threads_meta.json()),
+        ("threadComments", comments_meta.json()),
+        ("checks", checks_meta.json()),
+        ("truncated", Value::Bool(truncated)),
+    ]);
     let mut value = obj(vec![
         ("schemaVersion", string("flints.pr/v1")),
         ("kind", string("pr")),
         ("subject", subject),
         ("workspace", workspace),
         ("maintainer", maintainer),
-        ("conversation", obj(vec![("comments", comments), ("reviews", reviews)])),
-        ("threads", nodes_of(&pr, "reviewThreads")),
+        (
+            "conversation",
+            obj(vec![("comments", comments), ("reviews", reviews)]),
+        ),
+        ("threads", arr(thread_nodes)),
         ("commits", commits_value),
         ("files", files),
-        ("checks", checks_nodes(&pr)),
-        ("links", obj(vec![("closingIssues", nodes_of(&pr, "closingIssuesReferences"))])),
+        ("checks", arr(check_nodes)),
+        ("links", obj(vec![("closingIssues", arr(closing_nodes))])),
+        ("pagination", pagination),
+        ("truncated", Value::Bool(truncated)),
         ("capabilities", capabilities()),
     ]);
-    let (references, reference_counts) =
-        refs::resolve(&repo, gh, "pr", &value).unwrap_or_else(|_| refs::empty());
+    let (references, reference_counts) = match refs::resolve(repo, gh, "pr", &value) {
+        Ok(pair) => pair,
+        Err(failure) => {
+            warnings.push(format!("references unavailable: {}", failure.message));
+            refs::empty()
+        }
+    };
     if let Value::Obj(fields) = &mut value {
         fields.push(("references".to_string(), references));
         fields.push(("referenceCounts".to_string(), reference_counts));
+        fields.push(("warnings".to_string(), warnings_json(&warnings)));
     }
     Ok(value)
 }
@@ -92,11 +195,26 @@ pub fn threads(
     let query = graphql_threads_query(&repo.owner, &repo.name, number);
     let body = gh::graphql(gh, &query, ".data.repository.pullRequest").map_err(Failure::from)?;
     let pr = parse_pr_json(&body, number, &slug)?;
-    let all_value = nodes_of(&pr, "reviewThreads");
+    let mut warnings = Vec::new();
+    let (mut thread_nodes, threads_meta) = paginate_connection(
+        pr.get("reviewThreads").cloned(),
+        gh,
+        "review threads",
+        &mut warnings,
+        |cursor| {
+            (
+                review_threads_page_query(&repo.owner, &repo.name, number, cursor),
+                ".data.repository.pullRequest.reviewThreads".to_string(),
+            )
+        },
+    );
+    let comments_meta = paginate_thread_comments(gh, &mut thread_nodes, &mut warnings);
+    let all_value = arr(thread_nodes);
     let all = all_value.as_arr().unwrap_or(&[]);
     let unresolved = count_threads(all, "isResolved", false);
     let outdated = count_threads(all, "isOutdated", true);
     let shown = filter_threads(all, unresolved_only, outdated_only);
+    let truncated = threads_meta.has_more || comments_meta.has_more;
     let subject = obj(vec![
         ("repo", string(slug.as_str())),
         ("number", num(number)),
@@ -107,6 +225,9 @@ pub fn threads(
         ("shown", num(shown.len() as u64)),
         ("unresolved", num(unresolved as u64)),
         ("outdated", num(outdated as u64)),
+        ("pages", num(threads_meta.pages as u64)),
+        ("hasMore", Value::Bool(truncated)),
+        ("truncated", Value::Bool(truncated)),
     ]);
     Ok(obj(vec![
         ("schemaVersion", string("flints.pr.threads/v1")),
@@ -114,6 +235,7 @@ pub fn threads(
         ("subject", subject),
         ("threads", arr(shown)),
         ("counts", counts),
+        ("warnings", warnings_json(&warnings)),
         ("capabilities", capabilities()),
     ]))
 }
@@ -123,7 +245,10 @@ pub fn commits(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure>
     let slug = repo.slug();
     let url = format!("repos/{slug}/pulls/{number}/commits?per_page=100");
     let items = rest_array(gh, &url, "commits")?;
-    let subject = obj(vec![("repo", string(slug.as_str())), ("number", num(number))]);
+    let subject = obj(vec![
+        ("repo", string(slug.as_str())),
+        ("number", num(number)),
+    ]);
     Ok(obj(vec![
         ("schemaVersion", string("flints.pr.commits/v1")),
         ("kind", string("pr")),
@@ -139,7 +264,22 @@ pub fn checks(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure> 
     let query = graphql_checks_query(&repo.owner, &repo.name, number);
     let body = gh::graphql(gh, &query, ".data.repository.pullRequest").map_err(Failure::from)?;
     let pr = parse_pr_json(&body, number, &slug)?;
-    let items = checks_nodes(&pr);
+    let mut warnings = Vec::new();
+    let (check_nodes, meta) = paginate_connection(
+        pr.get("statusCheckRollup")
+            .and_then(|rollup| rollup.get("contexts"))
+            .cloned(),
+        gh,
+        "checks",
+        &mut warnings,
+        |cursor| {
+            (
+                checks_page_query(&repo.owner, &repo.name, number, cursor),
+                ".data.repository.pullRequest.statusCheckRollup.contexts".to_string(),
+            )
+        },
+    );
+    let items = arr(check_nodes);
     let summary = checks_summary(items.as_arr().unwrap_or(&[]));
     let subject = obj(vec![
         ("repo", string(slug.as_str())),
@@ -152,6 +292,9 @@ pub fn checks(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure> 
         ("fail", num(summary.fail)),
         ("pending", num(summary.pending)),
         ("other", num(summary.other)),
+        ("pages", num(meta.pages as u64)),
+        ("hasMore", Value::Bool(meta.has_more)),
+        ("truncated", Value::Bool(meta.has_more)),
     ]);
     Ok(obj(vec![
         ("schemaVersion", string("flints.pr.checks/v1")),
@@ -159,6 +302,7 @@ pub fn checks(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure> 
         ("subject", subject),
         ("checks", items),
         ("summary", summary),
+        ("warnings", warnings_json(&warnings)),
         ("capabilities", capabilities()),
     ]))
 }
@@ -168,24 +312,19 @@ fn graphql_pr_query(owner: &str, name: &str, number: u64) -> String {
         r#"query {{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {number}) {{
   id number title body state isDraft url createdAt updatedAt mergedAt closedAt
   author {{ login }}
-  labels(first: 50) {{ nodes {{ name color }} }}
+  labels(first: 50) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ name color }} }}
   headRefName baseRefName headRefOid baseRefOid
   additions deletions changedFiles
   reviewDecision mergeable mergeStateStatus
-  closingIssuesReferences(first: 50) {{ nodes {{ number url repository {{ nameWithOwner }} }} }}
-  reviewThreads(first: 100) {{ nodes {{
-    id isResolved isOutdated path line originalLine startLine diffSide
-    comments(first: 50) {{ nodes {{ id author {{ login }} body createdAt updatedAt url authorAssociation diffHunk path line originalLine commit {{ oid }} replyTo {{ id }} pullRequestReview {{ id state }} }} }}
-  }} }}
-  statusCheckRollup {{ contexts(first: 100) {{ nodes {{
-    __typename
-    ... on CheckRun {{ name status conclusion detailsUrl startedAt completedAt }}
-    ... on StatusContext {{ context state targetUrl description createdAt }}
-  }} }} }}
+  closingIssuesReferences(first: 50) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number url repository {{ nameWithOwner }} }} }}
+  reviewThreads(first: 100) {{ pageInfo {{ hasNextPage endCursor }} {threads} }}
+  statusCheckRollup {{ contexts(first: 100) {{ pageInfo {{ hasNextPage endCursor }} {checks} }} }}
 }} }} }}"#,
         owner = escape(owner),
         name = escape(name),
-        number = number
+        number = number,
+        threads = THREAD_NODES,
+        checks = CHECK_NODES
     )
 }
 
@@ -193,14 +332,12 @@ fn graphql_threads_query(owner: &str, name: &str, number: u64) -> String {
     format!(
         r#"query {{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {number}) {{
   url
-  reviewThreads(first: 100) {{ nodes {{
-    id isResolved isOutdated path line originalLine startLine diffSide
-    comments(first: 50) {{ nodes {{ id author {{ login }} body createdAt updatedAt url authorAssociation diffHunk path line originalLine commit {{ oid }} replyTo {{ id }} pullRequestReview {{ id state }} }} }}
-  }} }}
+  reviewThreads(first: 100) {{ pageInfo {{ hasNextPage endCursor }} {threads} }}
 }} }} }}"#,
         owner = escape(owner),
         name = escape(name),
-        number = number
+        number = number,
+        threads = THREAD_NODES
     )
 }
 
@@ -208,25 +345,279 @@ fn graphql_checks_query(owner: &str, name: &str, number: u64) -> String {
     format!(
         r#"query {{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {number}) {{
   url
-  statusCheckRollup {{ contexts(first: 100) {{ nodes {{
-    __typename
-    ... on CheckRun {{ name status conclusion detailsUrl startedAt completedAt }}
-    ... on StatusContext {{ context state targetUrl description createdAt }}
-  }} }} }}
+  statusCheckRollup {{ contexts(first: 100) {{ pageInfo {{ hasNextPage endCursor }} {checks} }} }}
 }} }} }}"#,
         owner = escape(owner),
         name = escape(name),
-        number = number
+        number = number,
+        checks = CHECK_NODES
     )
+}
+
+fn labels_page_query(owner: &str, name: &str, number: u64, after: &str) -> String {
+    format!(
+        r#"query {{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {number}) {{
+  labels(first: 50, after: "{after}") {{ pageInfo {{ hasNextPage endCursor }} nodes {{ name color }} }}
+}} }} }}"#,
+        owner = escape(owner),
+        name = escape(name),
+        number = number,
+        after = escape(after)
+    )
+}
+
+fn closing_issues_page_query(owner: &str, name: &str, number: u64, after: &str) -> String {
+    format!(
+        r#"query {{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {number}) {{
+  closingIssuesReferences(first: 50, after: "{after}") {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number url repository {{ nameWithOwner }} }} }}
+}} }} }}"#,
+        owner = escape(owner),
+        name = escape(name),
+        number = number,
+        after = escape(after)
+    )
+}
+
+fn review_threads_page_query(owner: &str, name: &str, number: u64, after: &str) -> String {
+    format!(
+        r#"query {{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {number}) {{
+  reviewThreads(first: 100, after: "{after}") {{ pageInfo {{ hasNextPage endCursor }} {threads} }}
+}} }} }}"#,
+        owner = escape(owner),
+        name = escape(name),
+        number = number,
+        after = escape(after),
+        threads = THREAD_NODES
+    )
+}
+
+fn checks_page_query(owner: &str, name: &str, number: u64, after: &str) -> String {
+    format!(
+        r#"query {{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {number}) {{
+  statusCheckRollup {{ contexts(first: 100, after: "{after}") {{ pageInfo {{ hasNextPage endCursor }} {checks} }} }}
+}} }} }}"#,
+        owner = escape(owner),
+        name = escape(name),
+        number = number,
+        after = escape(after),
+        checks = CHECK_NODES
+    )
+}
+
+fn thread_comments_page_query(thread_id: &str, after: &str) -> String {
+    format!(
+        r#"query {{ node(id: "{id}") {{ ... on PullRequestReviewThread {{
+  comments(first: 50, after: "{after}") {{ pageInfo {{ hasNextPage endCursor }} nodes {{ id author {{ login }} body createdAt updatedAt url authorAssociation diffHunk path line originalLine commit {{ oid }} replyTo {{ id }} pullRequestReview {{ id state }} }} }}
+}} }} }}"#,
+        id = escape(thread_id),
+        after = escape(after)
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+struct PageMeta {
+    pages: usize,
+    has_more: bool,
+}
+
+impl PageMeta {
+    fn json(self) -> Value {
+        obj(vec![
+            ("pages", num(self.pages as u64)),
+            ("hasMore", Value::Bool(self.has_more)),
+            ("truncated", Value::Bool(self.has_more)),
+        ])
+    }
+}
+
+fn page_info(container: &Value) -> (bool, Option<String>) {
+    let Some(info) = container.get("pageInfo") else {
+        return (false, None);
+    };
+    let more = info.get_bool("hasNextPage").unwrap_or(false);
+    let cursor = info
+        .get_str("endCursor")
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_string);
+    (more, cursor)
+}
+
+fn paginate_connection<F>(
+    initial: Option<Value>,
+    gh: &str,
+    what: &str,
+    warnings: &mut Vec<String>,
+    page_query: F,
+) -> (Vec<Value>, PageMeta)
+where
+    F: Fn(&str) -> (String, String),
+{
+    let mut nodes = Vec::new();
+    let mut meta = PageMeta::default();
+    let mut current = initial;
+    while let Some(container) = current.take() {
+        meta.pages += 1;
+        if let Some(items) = container.get("nodes").and_then(Value::as_arr) {
+            nodes.extend(items.iter().cloned());
+        }
+        let (more, cursor) = page_info(&container);
+        if !more {
+            break;
+        }
+        if meta.pages >= MAX_PAGES {
+            meta.has_more = true;
+            warnings.push(format!(
+                "{what}: truncated at {MAX_PAGES} pages; more results available"
+            ));
+            break;
+        }
+        let Some(cursor) = cursor else {
+            meta.has_more = true;
+            warnings.push(format!(
+                "{what}: hasNextPage is true but endCursor is missing"
+            ));
+            break;
+        };
+        let (query, jq) = page_query(&cursor);
+        match gh::graphql(gh, &query, &jq)
+            .map_err(Failure::from)
+            .and_then(|body| {
+                Value::parse(&body)
+                    .map_err(|error| Failure::new("parse", format!("{what} page: {error}")))
+            }) {
+            Ok(next) => current = Some(next),
+            Err(failure) => {
+                meta.has_more = true;
+                warnings.push(format!(
+                    "{what}: next page unavailable: {}; later results are missing",
+                    failure.message
+                ));
+                break;
+            }
+        }
+    }
+    (nodes, meta)
+}
+
+fn paginate_thread_comments(
+    gh: &str,
+    threads: &mut [Value],
+    warnings: &mut Vec<String>,
+) -> PageMeta {
+    let mut meta = PageMeta::default();
+    for thread in threads.iter_mut() {
+        let Some(container) = thread.get("comments").cloned() else {
+            continue;
+        };
+        let thread_id = thread.get_str("id").unwrap_or("").to_string();
+        let mut pages = 1usize;
+        meta.pages = meta.pages.max(pages);
+        let (mut more, mut cursor) = page_info(&container);
+        let mut truncated = false;
+        while more {
+            if pages >= MAX_PAGES {
+                truncated = true;
+                warnings.push(format!(
+                    "review thread {thread_id}: comments truncated at {MAX_PAGES} pages; more comments exist"
+                ));
+                break;
+            }
+            let Some(after) = cursor.take() else {
+                truncated = true;
+                warnings.push(format!(
+                    "review thread {thread_id}: comments have more pages but no endCursor"
+                ));
+                break;
+            };
+            if thread_id.is_empty() {
+                truncated = true;
+                warnings.push("review thread without id: later comments unavailable".to_string());
+                break;
+            }
+            let query = thread_comments_page_query(&thread_id, &after);
+            match gh::graphql(gh, &query, ".data.node")
+                .map_err(Failure::from)
+                .and_then(|body| {
+                    Value::parse(&body).map_err(|error| {
+                        Failure::new("parse", format!("review thread comments: {error}"))
+                    })
+                }) {
+                Ok(container) => {
+                    pages += 1;
+                    meta.pages = meta.pages.max(pages);
+                    if let Some(items) = container.get("nodes").and_then(Value::as_arr) {
+                        append_comment_nodes(thread, items);
+                    }
+                    let (next_more, next_cursor) = page_info(&container);
+                    more = next_more;
+                    cursor = next_cursor;
+                }
+                Err(failure) => {
+                    truncated = true;
+                    warnings.push(format!(
+                        "review thread {thread_id}: comments unavailable: {}; later comments are missing",
+                        failure.message
+                    ));
+                    break;
+                }
+            }
+        }
+        if truncated {
+            meta.has_more = true;
+            if let Value::Obj(fields) = thread {
+                fields.push(("commentsTruncated".to_string(), Value::Bool(true)));
+            }
+        }
+    }
+    meta
+}
+
+fn append_comment_nodes(thread: &mut Value, items: &[Value]) {
+    let Value::Obj(fields) = thread else {
+        return;
+    };
+    let Some((_, comments)) = fields.iter_mut().find(|(key, _)| key == "comments") else {
+        return;
+    };
+    let Value::Obj(comment_fields) = comments else {
+        return;
+    };
+    let Some((_, nodes)) = comment_fields.iter_mut().find(|(key, _)| key == "nodes") else {
+        return;
+    };
+    let Value::Arr(nodes) = nodes else {
+        return;
+    };
+    nodes.extend(items.iter().cloned());
+}
+
+fn optional_value(result: Result<Value, Failure>, what: &str, warnings: &mut Vec<String>) -> Value {
+    match result {
+        Ok(value) => value,
+        Err(failure) => {
+            warnings.push(format!("{what} unavailable: {}", failure.message));
+            arr(Vec::new())
+        }
+    }
+}
+
+fn warnings_json(warnings: &[String]) -> Value {
+    arr(warnings
+        .iter()
+        .map(|warning| string(warning.as_str()))
+        .collect())
 }
 
 fn join<T>(
     handle: std::thread::ScopedJoinHandle<'_, Result<T, Failure>>,
     what: &str,
 ) -> Result<T, Failure> {
-    handle
-        .join()
-        .unwrap_or_else(|_| Err(Failure::new("internal", format!("the {what} worker panicked"))))
+    handle.join().unwrap_or_else(|_| {
+        Err(Failure::new(
+            "internal",
+            format!("the {what} worker panicked"),
+        ))
+    })
 }
 
 fn parse_pr_json(body: &str, number: u64, slug: &str) -> Result<Value, Failure> {
@@ -242,10 +633,14 @@ fn parse_pr_json(body: &str, number: u64, slug: &str) -> Result<Value, Failure> 
 }
 
 fn parse_array(body: &str, what: &str) -> Result<Value, Failure> {
-    let value = Value::parse(body)
-        .map_err(|error| Failure::new("parse", format!("invalid JSON from gh for {what}: {error}")))?;
+    let value = Value::parse(body).map_err(|error| {
+        Failure::new("parse", format!("invalid JSON from gh for {what}: {error}"))
+    })?;
     if value.as_arr().is_none() {
-        return Err(Failure::new("parse", format!("gh returned a non-array for {what}")));
+        return Err(Failure::new(
+            "parse",
+            format!("gh returned a non-array for {what}"),
+        ));
     }
     Ok(value)
 }
@@ -259,37 +654,18 @@ fn field(value: &Value, key: &str) -> Value {
     value.get(key).cloned().unwrap_or(Value::Null)
 }
 
-fn array_field(value: &Value, key: &str) -> Value {
-    match value.get(key).and_then(Value::as_arr) {
-        Some(items) => arr(items.to_vec()),
-        None => arr(Vec::new()),
-    }
-}
-
-fn nodes_of(value: &Value, key: &str) -> Value {
-    value
-        .get(key)
-        .map(|container| array_field(container, "nodes"))
-        .unwrap_or_else(|| arr(Vec::new()))
-}
-
-fn checks_nodes(pr: &Value) -> Value {
-    match pr
-        .get("statusCheckRollup")
-        .and_then(|rollup| rollup.get("contexts"))
-        .and_then(|contexts| contexts.get("nodes"))
-    {
-        Some(value) if value.as_arr().is_some() => value.clone(),
-        _ => arr(Vec::new()),
-    }
-}
-
 fn capabilities() -> Value {
-    obj(vec![("read", Value::Bool(true)), ("write", Value::Bool(false))])
+    obj(vec![
+        ("read", Value::Bool(true)),
+        ("write", Value::Bool(false)),
+    ])
 }
 
 fn count_threads(threads: &[Value], key: &str, expected: bool) -> usize {
-    threads.iter().filter(|thread| thread.get_bool(key) == Some(expected)).count()
+    threads
+        .iter()
+        .filter(|thread| thread.get_bool(key) == Some(expected))
+        .count()
 }
 
 fn filter_threads(threads: &[Value], unresolved_only: bool, outdated_only: bool) -> Vec<Value> {
@@ -352,10 +728,16 @@ pub fn render_show_md(v: &Value) -> String {
     let number = or_question(&scalar_text(subject, "number"));
     let title = subject.get_str("title").unwrap_or("(untitled)");
     let state = subject.get_str("state").unwrap_or("UNKNOWN");
-    let draft = if subject.get_bool("isDraft").unwrap_or(false) { " (draft)" } else { "" };
+    let draft = if subject.get_bool("isDraft").unwrap_or(false) {
+        " (draft)"
+    } else {
+        ""
+    };
     let maintainer = v.get("maintainer");
     let text = |key: &str, fallback: &'static str| {
-        maintainer.and_then(|value| value.get_str(key)).unwrap_or(fallback)
+        maintainer
+            .and_then(|value| value.get_str(key))
+            .unwrap_or(fallback)
     };
     let count = |key: &str| maintainer.and_then(|value| value.get_u64(key)).unwrap_or(0);
     let mut out = format!(
@@ -383,6 +765,20 @@ pub fn render_show_md(v: &Value) -> String {
     if !labels.is_empty() {
         out.push_str(&format!("- labels: {}\n", labels.join(", ")));
     }
+    let body = subject.get_str("body").unwrap_or("").trim();
+    if !body.is_empty() {
+        out.push_str("\n## Body\n");
+        let (shown, truncated) = bound_text(body, BODY_MAX_CHARS);
+        out.push_str(&shown);
+        out.push('\n');
+        if truncated {
+            out.push_str(&format!(
+                "(body truncated: showing {} of {} characters; use --json for full body)\n",
+                BODY_MAX_CHARS,
+                body.chars().count()
+            ));
+        }
+    }
 
     let conversation = v.get("conversation");
     let comments = conversation.map(|c| array_at(c, "comments")).unwrap_or(&[]);
@@ -408,6 +804,36 @@ pub fn render_show_md(v: &Value) -> String {
         summary.pending,
         summary.other
     ));
+    let mut truncated: Vec<&str> = Vec::new();
+    let mut is_truncated = v.get_bool("truncated").unwrap_or(false);
+    if let Some(pagination) = v.get("pagination") {
+        is_truncated = is_truncated || pagination.get_bool("truncated").unwrap_or(false);
+        truncated = [
+            "labels",
+            "closingIssues",
+            "reviewThreads",
+            "threadComments",
+            "checks",
+        ]
+        .into_iter()
+        .filter(|key| {
+            pagination
+                .get(key)
+                .and_then(|meta| meta.get_bool("truncated"))
+                .unwrap_or(false)
+        })
+        .collect();
+    }
+    if is_truncated || !truncated.is_empty() {
+        let detail = if truncated.is_empty() {
+            "some lists".to_string()
+        } else {
+            truncated.join(", ")
+        };
+        out.push_str(&format!(
+            "- truncated: {detail} (more results available; counts are lower bounds)\n"
+        ));
+    }
     if !unresolved.is_empty() {
         out.push_str("\n## Unresolved threads\n");
         for thread in unresolved {
@@ -420,10 +846,20 @@ pub fn render_show_md(v: &Value) -> String {
                 ),
             };
             out.push_str(&format!(
-                "- {} — {author}: {}\n",
+                "- {} — {author}: {}",
                 thread_location(thread),
                 excerpt(body, 200)
             ));
+            if let Some(id) = thread.get_str("id").filter(|id| !id.is_empty()) {
+                out.push_str(&format!(" [id: {id}]"));
+            }
+            if let Some(url) = thread_url(thread).filter(|url| !url.is_empty()) {
+                out.push_str(&format!(" ({url})"));
+            }
+            out.push('\n');
+            if let Some(hunk) = thread_diff_hunk(thread).filter(|hunk| !hunk.is_empty()) {
+                out.push_str(&format!("  - diffHunk: {}\n", excerpt(hunk, 160)));
+            }
         }
     }
     if !comments.is_empty() {
@@ -461,6 +897,15 @@ pub fn render_show_md(v: &Value) -> String {
             }
         }
     }
+    if let Some(items) = v.get("warnings").and_then(Value::as_arr) {
+        let warnings: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+        if !warnings.is_empty() {
+            out.push_str("\n## Warnings\n");
+            for warning in warnings {
+                out.push_str(&format!("- {warning}\n"));
+            }
+        }
+    }
     out
 }
 
@@ -482,6 +927,9 @@ pub fn render_threads_md(v: &Value) -> String {
             scalar_text(counts, "unresolved"),
             scalar_text(counts, "outdated")
         ));
+        if counts.get_bool("truncated").unwrap_or(false) {
+            out.push_str("- note: thread list truncated; counts may be incomplete\n");
+        }
     }
     let threads = array_at(v, "threads");
     if threads.is_empty() {
@@ -497,13 +945,27 @@ pub fn render_threads_md(v: &Value) -> String {
         } else {
             "unresolved"
         };
-        out.push_str(&format!("- [{status}] {}\n", thread_location(thread)));
+        out.push_str(&format!("- [{status}] {}", thread_location(thread)));
+        if let Some(id) = thread.get_str("id").filter(|id| !id.is_empty()) {
+            out.push_str(&format!(" [id: {id}]"));
+        }
+        if let Some(url) = thread_url(thread).filter(|url| !url.is_empty()) {
+            out.push_str(&format!(" ({url})"));
+        }
+        out.push('\n');
+        if let Some(hunk) = thread_diff_hunk(thread).filter(|hunk| !hunk.is_empty()) {
+            out.push_str(&format!("  - diffHunk: {}\n", excerpt(hunk, 160)));
+        }
         for comment in nodes_at(thread, "comments") {
             out.push_str(&format!(
-                "  - {}: {}\n",
+                "  - {}: {}",
                 login_of(comment),
                 excerpt(comment.get_str("body").unwrap_or(""), 200)
             ));
+            if let Some(url) = comment.get_str("url").filter(|url| !url.is_empty()) {
+                out.push_str(&format!(" ({url})"));
+            }
+            out.push('\n');
         }
     }
     out
@@ -523,9 +985,16 @@ pub fn render_commits_md(v: &Value) -> String {
     }
     out.push('\n');
     for commit in commits {
-        let sha = commit.get_str("sha").or_else(|| commit.get_str("oid")).unwrap_or("");
+        let sha = commit
+            .get_str("sha")
+            .or_else(|| commit.get_str("oid"))
+            .unwrap_or("");
         let short: String = sha.chars().take(7).collect();
-        let short = if short.is_empty() { "???????".to_string() } else { short };
+        let short = if short.is_empty() {
+            "???????".to_string()
+        } else {
+            short
+        };
         let inner = commit.get("commit");
         let message = inner
             .and_then(|commit| commit.get_str("message"))
@@ -540,7 +1009,11 @@ pub fn render_commits_md(v: &Value) -> String {
         let author = inner
             .and_then(|commit| commit.get("author"))
             .and_then(|author| author.get_str("name"))
-            .or_else(|| commit.get("author").and_then(|author| author.get_str("login")))
+            .or_else(|| {
+                commit
+                    .get("author")
+                    .and_then(|author| author.get_str("login"))
+            })
             .or_else(|| commit.get("author").and_then(Value::as_str))
             .unwrap_or("unknown");
         let date = inner
@@ -570,13 +1043,22 @@ pub fn render_checks_md(v: &Value) -> String {
         "- summary: {} total, {} pass, {} fail, {} pending, {} other\n",
         summary.total, summary.pass, summary.fail, summary.pending, summary.other
     ));
+    if v.get("summary")
+        .and_then(|value| value.get_bool("truncated"))
+        .unwrap_or(false)
+    {
+        out.push_str("- note: check list truncated; summary counts may be incomplete\n");
+    }
     if checks.is_empty() {
         out.push_str("\nNo checks.\n");
         return out;
     }
     out.push('\n');
     for check in checks {
-        let name = check.get_str("name").or_else(|| check.get_str("context")).unwrap_or("(unnamed)");
+        let name = check
+            .get_str("name")
+            .or_else(|| check.get_str("context"))
+            .unwrap_or("(unnamed)");
         out.push_str(&format!("- [{}] {name}", check_bucket(check)));
         if let Some(status) = check.get_str("status").filter(|text| !text.is_empty()) {
             out.push(' ');
@@ -589,6 +1071,13 @@ pub fn render_checks_md(v: &Value) -> String {
         if let Some(detail) = detail.filter(|text| !text.is_empty()) {
             out.push(' ');
             out.push_str(detail);
+        }
+        if let Some(url) = check
+            .get_str("detailsUrl")
+            .or_else(|| check.get_str("targetUrl"))
+            .filter(|url| !url.is_empty())
+        {
+            out.push_str(&format!(" ({url})"));
         }
         out.push('\n');
     }
@@ -604,7 +1093,11 @@ fn header(repo_name: &str, title: &str) -> String {
 }
 
 fn or_question(text: &str) -> String {
-    if text.is_empty() { "?".to_string() } else { text.to_string() }
+    if text.is_empty() {
+        "?".to_string()
+    } else {
+        text.to_string()
+    }
 }
 
 fn scalar_text(value: &Value, key: &str) -> String {
@@ -620,13 +1113,45 @@ fn array_at<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 }
 
 fn nodes_at<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-    value.get(key).and_then(|container| container.get("nodes")).and_then(Value::as_arr).unwrap_or(&[])
+    value
+        .get(key)
+        .and_then(|container| container.get("nodes"))
+        .and_then(Value::as_arr)
+        .unwrap_or(&[])
 }
 
 fn thread_location(thread: &Value) -> String {
     let path = thread.get_str("path").unwrap_or("(unknown)");
     let line = scalar_text(thread, "line");
-    if line.is_empty() { path.to_string() } else { format!("{path}:{line}") }
+    if line.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}:{line}")
+    }
+}
+
+fn thread_url(thread: &Value) -> Option<&str> {
+    thread.get_str("url").or_else(|| {
+        nodes_at(thread, "comments")
+            .iter()
+            .find_map(|c| c.get_str("url"))
+    })
+}
+
+fn thread_diff_hunk(thread: &Value) -> Option<&str> {
+    thread.get_str("diffHunk").or_else(|| {
+        nodes_at(thread, "comments")
+            .iter()
+            .find_map(|comment| comment.get_str("diffHunk"))
+    })
+}
+
+fn bound_text(text: &str, max: usize) -> (String, bool) {
+    if text.chars().count() <= max {
+        (text.to_string(), false)
+    } else {
+        (text.chars().take(max).collect(), true)
+    }
 }
 
 fn login_of(value: &Value) -> &str {
@@ -641,7 +1166,10 @@ fn login_of(value: &Value) -> &str {
             return login;
         }
     }
-    value.get("user").and_then(|user| user.get_str("login")).unwrap_or("unknown")
+    value
+        .get("user")
+        .and_then(|user| user.get_str("login"))
+        .unwrap_or("unknown")
 }
 
 fn excerpt(text: &str, max: usize) -> String {
@@ -664,7 +1192,9 @@ mod tests {
       {"id":"t3","isResolved":false,"isOutdated":true,"path":"src/c.rs","line":30,"comments":{"nodes":[]}}
     ]"#;
 
-    fn parsed(text: &str) -> Value { Value::parse(text).unwrap() }
+    fn parsed(text: &str) -> Value {
+        Value::parse(text).unwrap()
+    }
 
     #[test]
     fn queries_escape_owner_and_repo() {
@@ -702,7 +1232,10 @@ mod tests {
     fn null_pull_request_is_typed_failure() {
         let failure = parse_pr_json("null", 7, "ada/herdr").unwrap_err();
         assert_eq!(failure.kind, "not_a_pull_request");
-        assert_eq!(failure.message, "Number 7 is not a pull request in ada/herdr");
+        assert_eq!(
+            failure.message,
+            "Number 7 is not a pull request in ada/herdr"
+        );
     }
 
     #[test]
@@ -757,9 +1290,11 @@ mod tests {
 
     #[test]
     fn render_commits_md_uses_rest_commit_fields() {
-        let value = parsed(r#"{"subject":{"repo":"ada/herdr","number":12},"commits":[
+        let value = parsed(
+            r#"{"subject":{"repo":"ada/herdr","number":12},"commits":[
           {"sha":"1234567890abcdef","commit":{"message":"Fix the thing\n\nbody text","author":{"name":"Ada Lovelace","date":"2026-01-01T00:00:00Z"}},"author":{"login":"ada"}},
-          {"sha":"abcdef1234567890","commit":{"message":"Second commit","author":{"date":"2026-01-02T00:00:00Z"}},"author":{"login":"bob"}}]}"#);
+          {"sha":"abcdef1234567890","commit":{"message":"Second commit","author":{"date":"2026-01-02T00:00:00Z"}},"author":{"login":"bob"}}]}"#,
+        );
         let md = render_commits_md(&value);
         assert!(md.contains("- 1234567 Fix the thing — Ada Lovelace 2026-01-01T00:00:00Z"));
         assert!(md.contains("- abcdef1 Second commit — bob 2026-01-02T00:00:00Z"));
@@ -768,11 +1303,13 @@ mod tests {
 
     #[test]
     fn render_checks_md_classifies_checks() {
-        let value = parsed(r#"{"subject":{"repo":"ada/herdr","number":12,"url":"https://github.com/ada/herdr/pull/12"},"checks":[
+        let value = parsed(
+            r#"{"subject":{"repo":"ada/herdr","number":12,"url":"https://github.com/ada/herdr/pull/12"},"checks":[
           {"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS"},
           {"__typename":"CheckRun","name":"test","status":"IN_PROGRESS","conclusion":null},
           {"__typename":"StatusContext","context":"deploy","state":"FAILURE"},
-          {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"NEUTRAL"}]}"#);
+          {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"NEUTRAL"}]}"#,
+        );
         let md = render_checks_md(&value);
         assert!(md.contains("- [pass] build COMPLETED SUCCESS"));
         assert!(md.contains("- [pending] test IN_PROGRESS"));
@@ -788,5 +1325,161 @@ mod tests {
         assert!(!render_threads_md(&empty).is_empty());
         assert!(!render_commits_md(&empty).is_empty());
         assert!(!render_checks_md(&empty).is_empty());
+    }
+
+    #[test]
+    fn pagination_stops_at_the_page_cap_and_reports_truncation() {
+        let script = "#!/bin/sh\nprintf '%s' '{\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":\"next\"},\"nodes\":[{\"id\":\"t\"}]}'\n";
+        let gh = crate::gh::fake::FakeGh::new("pr-page-cap", script);
+        let mut warnings = Vec::new();
+        let initial = parsed(
+            r#"{"pageInfo":{"hasNextPage":true,"endCursor":"start"},"nodes":[{"id":"t0"}]}"#,
+        );
+        let (nodes, meta) = paginate_connection(
+            Some(initial),
+            gh.path.to_str().unwrap(),
+            "review threads",
+            &mut warnings,
+            |_| ("q".to_string(), ".x".to_string()),
+        );
+        assert_eq!(nodes.len(), MAX_PAGES);
+        assert_eq!(meta.pages, MAX_PAGES);
+        assert!(meta.has_more);
+        assert_eq!(meta.json().get_bool("truncated"), Some(true));
+        assert_eq!(meta.json().get_bool("hasMore"), Some(true));
+        assert!(warnings.iter().any(|warning| warning.contains("truncated")));
+    }
+
+    #[test]
+    fn snapshot_paginates_optional_data_and_strips_file_patches() {
+        let main = r#"{"url":"https://github.com/ada/herdr/pull/12","title":"Fix","body":"Fixes the crash.","state":"OPEN","isDraft":false,"author":{"login":"ada"},"labels":{"pageInfo":{"hasNextPage":true,"endCursor":"L1"},"nodes":[{"name":"bug","color":"ff0000"}]},"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","reviewDecision":"APPROVED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefName":"fix","baseRefName":"main","headRefOid":"abc","baseRefOid":"def","additions":1,"deletions":0,"changedFiles":1,"closingIssuesReferences":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"T1"},"nodes":[{"id":"t1","isResolved":false,"isOutdated":false,"path":"src/a.rs","line":10,"comments":{"pageInfo":{"hasNextPage":true,"endCursor":"C1"},"nodes":[{"id":"c1","author":{"login":"ada"},"body":"first thread","url":"https://github.com/ada/herdr/pull/12#discussion_r1","diffHunk":"@@ -1 +1 @@\n-old\n+new"}]}}]},"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://ci.example/build"}]}}}"#;
+        let labels = r#"{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"name":"docs","color":"00ff00"}]}"#;
+        let threads = r#"{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"t2","isResolved":false,"isOutdated":false,"path":"src/b.rs","line":20,"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}]}"#;
+        let node = r#"{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"c2","author":{"login":"bob"},"body":"reply","diffHunk":"@@ -2 +2 @@\n-x\n+y"}]}"#;
+        let files = r#"[{"filename":"src/a.rs","status":"modified","additions":1,"deletions":0,"patch":"@@ -1 +1 @@\n-old\n+new"}]"#;
+        let script = format!(
+            r#"#!/bin/sh
+jq=""
+rest=""
+use=""
+for arg in "$@"; do
+  if [ "$use" = "jq" ]; then jq="$arg"; use=""; continue; fi
+  case "$arg" in
+    --jq) use="jq" ;;
+    *files*) rest="files" ;;
+    *comments*) rest="comments" ;;
+    *reviews*) rest="reviews" ;;
+    *commits*) rest="commits" ;;
+    *timeline*) rest="timeline" ;;
+  esac
+done
+case "$jq" in
+  ".data.repository.pullRequest") printf '%s' '{main}' ;;
+  ".data.repository.pullRequest.labels") printf '%s' '{labels}' ;;
+  ".data.repository.pullRequest.reviewThreads") printf '%s' '{threads}' ;;
+  ".data.node") printf '%s' '{node}' ;;
+  "")
+    case "$rest" in
+      comments) exit 1 ;;
+      reviews) printf '%s' '[[{{"user":{{"login":"bob"}},"body":"looks good"}}]]' ;;
+      commits) printf '%s' '[[{{"sha":"abc1234"}}]]' ;;
+      files) printf '%s' '{files}' ;;
+      timeline) printf '%s' '[]' ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+"#
+        );
+        let gh = crate::gh::fake::FakeGh::new("pr-snapshot-pages", &script);
+        let repo = repo::sample();
+        let value = snapshot_for(&repo, gh.path.to_str().unwrap(), 12).unwrap();
+        let labels = value
+            .get("subject")
+            .and_then(|subject| subject.get("labels"))
+            .and_then(Value::as_arr)
+            .unwrap();
+        assert_eq!(labels.len(), 2);
+        assert_eq!(
+            value
+                .get("threads")
+                .and_then(Value::as_arr)
+                .map(|a| a.len()),
+            Some(2)
+        );
+        let thread = &value.get("threads").and_then(Value::as_arr).unwrap()[0];
+        assert_eq!(nodes_at(thread, "comments").len(), 2);
+        assert_eq!(
+            value
+                .get("pagination")
+                .and_then(|p| p.get("labels"))
+                .and_then(|m| m.get_u64("pages")),
+            Some(2)
+        );
+        let threads_meta = value
+            .get("pagination")
+            .and_then(|p| p.get("reviewThreads"))
+            .unwrap();
+        assert_eq!(threads_meta.get_u64("pages"), Some(2));
+        assert_eq!(threads_meta.get_bool("truncated"), Some(false));
+        let comments_meta = value
+            .get("pagination")
+            .and_then(|p| p.get("threadComments"))
+            .unwrap();
+        assert_eq!(comments_meta.get_u64("pages"), Some(2));
+        assert_eq!(value.get_bool("truncated"), Some(false));
+        let files = value.get("files").and_then(Value::as_arr).unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].get("patch").is_none());
+        assert_eq!(
+            value
+                .get("conversation")
+                .and_then(|c| c.get("comments"))
+                .and_then(Value::as_arr)
+                .map(|a| a.len()),
+            Some(0)
+        );
+        assert_eq!(
+            value
+                .get("conversation")
+                .and_then(|c| c.get("reviews"))
+                .and_then(Value::as_arr)
+                .map(|a| a.len()),
+            Some(1)
+        );
+        assert!(value
+            .get("warnings")
+            .and_then(Value::as_arr)
+            .unwrap()
+            .iter()
+            .any(|warning| warning
+                .as_str()
+                .unwrap_or("")
+                .contains("comments unavailable")));
+        let md = render_show_md(&value);
+        assert!(md.contains("## Body") && md.contains("Fixes the crash."));
+        assert!(md.contains("[id: t1]"));
+        assert!(md.contains("https://github.com/ada/herdr/pull/12#discussion_r1"));
+        assert!(md.contains("diffHunk:"));
+        assert!(md.contains("comments unavailable"));
+    }
+
+    #[test]
+    fn render_markdown_shows_truncation_and_urls() {
+        let value = parsed(
+            r#"{"schemaVersion":"flints.pr.threads/v1","kind":"pr","subject":{"repo":"ada/herdr","number":12,"url":"https://github.com/ada/herdr/pull/12"},"threads":[{"id":"t1","isResolved":false,"isOutdated":false,"path":"src/a.rs","line":10,"comments":{"nodes":[{"author":{"login":"ada"},"body":"first thread","url":"https://example/comment","diffHunk":"@@ -1 +1 @@\n-a\n+b"}]}}],"counts":{"total":1,"shown":1,"unresolved":1,"outdated":0,"truncated":true}}"#,
+        );
+        let md = render_threads_md(&value);
+        assert!(md.contains("[id: t1]"));
+        assert!(md.contains("https://example/comment"));
+        assert!(md.contains("diffHunk:"));
+        assert!(md.contains("truncated"));
+        let checks = parsed(
+            r#"{"subject":{"number":12},"summary":{"truncated":true},"checks":[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://ci.example/build"},{"__typename":"StatusContext","context":"deploy","state":"FAILURE","targetUrl":"https://deploy.example/run"}]}"#,
+        );
+        let md = render_checks_md(&checks);
+        assert!(md.contains("https://ci.example/build"));
+        assert!(md.contains("https://deploy.example/run"));
+        assert!(md.contains("truncated"));
     }
 }

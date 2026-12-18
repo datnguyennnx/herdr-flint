@@ -17,10 +17,13 @@ fn run_for(repo: &Repo, gh: &str, limit: usize) -> Result<Value, Failure> {
 }
 
 fn parse_items(raw: &str) -> Result<Value, Failure> {
-    let value =
-        Value::parse(raw).map_err(|error| Failure::new("parse", format!("pull requests: {error}")))?;
+    let value = Value::parse(raw)
+        .map_err(|error| Failure::new("parse", format!("pull requests: {error}")))?;
     if value.as_arr().is_none() {
-        return Err(Failure::new("parse", "pull requests: expected a JSON array"));
+        return Err(Failure::new(
+            "parse",
+            "pull requests: expected a JSON array",
+        ));
     }
     Ok(value)
 }

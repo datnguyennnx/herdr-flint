@@ -1,38 +1,20 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { GH } from "../lib/github.js";
+import { tokens, inkOn } from "../lib/theme.js";
 import { icon } from "../lib/github-ui.js";
 import { relativeTime } from "../lib/format.js";
 
-function palette(t, gh) {
-  if (gh) {
-    return {
-      border: GH.borderMuted,
-      bg: GH.canvasDefault,
-      subtle: GH.canvasSubtle,
-      fg: GH.fgDefault,
-      muted: GH.fgMuted,
-      accent: GH.accentFg,
-      hoverBg: GH.canvasSubtle,
-      open: GH.openBg,
-      closed: GH.closedBg,
-      merged: GH.mergedBg,
-      onEmphasis: GH.fgOnEmphasis,
-    };
-  }
-  return {
-    border: t.hover,
-    bg: t.popover,
-    subtle: t.background,
-    fg: t.foreground,
-    muted: t.dim,
-    accent: t.accent,
-    hoverBg: t.selected,
-    open: t.done,
-    closed: t.blocked,
-    merged: t.accent,
-    onEmphasis: t.background,
-  };
+function safeUrl(value) {
+  const url = typeof value === "string" ? value.trim() : "";
+  return /^https?:\/\//i.test(url) ? url : "";
+}
+
+function asObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+function text(value, fallback = "") {
+  return typeof value === "string" ? value : value == null ? fallback : String(value);
 }
 
 function authorName(value) {
@@ -41,9 +23,14 @@ function authorName(value) {
 }
 
 function stateBadge(ref, colors) {
-  const raw = String(ref.state || "").toUpperCase();
+  const raw = text(ref.state).toUpperCase();
   const label = raw || "OPEN";
-  const color = raw === "MERGED" ? colors.merged : raw === "CLOSED" ? colors.closed : colors.open;
+  const color =
+    raw === "MERGED"
+      ? colors.merged
+      : raw === "CLOSED"
+        ? colors.closed
+        : colors.open;
   return h_flex()
     .h(18)
     .px(6)
@@ -52,7 +39,20 @@ function stateBadge(ref, colors) {
     .justify_center()
     .flex_none()
     .bg(color)
-    .child(div().text_size(9.5).font_semibold().text_color(colors.onEmphasis).child(label));
+    .child(
+      div()
+        .text_size(9.5)
+        .font_semibold()
+        .text_color(inkOn(color))
+        .child(label),
+    );
+}
+
+function reasonText(ref) {
+  const reason = text(ref.stateReason || ref.state_reason).toUpperCase();
+  if (reason === "NOT_PLANNED") return "not planned";
+  if (reason === "COMPLETED") return "completed";
+  return reason ? reason.replace(/_/g, " ").toLowerCase() : "";
 }
 
 function summaryText(ref) {
@@ -62,26 +62,36 @@ function summaryText(ref) {
   const updated = relativeTime(ref.updatedAt);
   if (updated) pieces.push(updated);
   if (ref.kind === "pr") {
-    pieces.push(`+${ref.additions || 0} −${ref.deletions || 0}`);
-    pieces.push(`${ref.changedFiles || 0} files`);
+    if (ref.additions != null || ref.deletions != null) {
+      pieces.push(`+${ref.additions || 0} −${ref.deletions || 0}`);
+    }
+    if (ref.changedFiles != null) pieces.push(`${ref.changedFiles} files`);
     if (ref.reviewDecision) {
       pieces.push(String(ref.reviewDecision).replace(/_/g, " ").toLowerCase());
+    }
+    if (ref.mergeable) {
+      pieces.push(String(ref.mergeable).replace(/_/g, " ").toLowerCase());
     }
     if (ref.headRefName && ref.baseRefName) {
       pieces.push(`${ref.headRefName} → ${ref.baseRefName}`);
     }
-  } else if (ref.stateReason) {
-    pieces.push(String(ref.stateReason).replace(/_/g, " ").toLowerCase());
+    if (text(ref.state).toUpperCase() === "CLOSED" && reasonText(ref)) {
+      pieces.push(reasonText(ref));
+    }
+  } else if (reasonText(ref)) {
+    pieces.push(reasonText(ref));
   }
   const relation = ref.relation || ref.relations?.[0]?.type || "reference";
   pieces.push(`via ${relation}${ref.source ? ` (${ref.source})` : ""}`);
   return pieces.filter(Boolean).slice(0, 8).join(" · ");
 }
 
-function referenceCard(ref, actions, colors) {
+function referenceCard(ref, actions, colors, index) {
   const isPr = ref.kind === "pr";
   const kindLabel = isPr ? "PR" : "issue";
   const summary = summaryText(ref);
+  const url = safeUrl(ref.url);
+  const number = ref.number == null ? "?" : ref.number;
   const children = [
     h_flex()
       .items_center()
@@ -93,7 +103,7 @@ function referenceCard(ref, actions, colors) {
           .text_size(11)
           .font_family("JetBrains Mono")
           .text_color(colors.muted)
-          .child(`#${ref.number}`),
+          .child(`#${number}`),
       )
       .child(
         div()
@@ -102,35 +112,64 @@ function referenceCard(ref, actions, colors) {
           .text_color(colors.fg)
           .flex_1()
           .min_w(0)
-          .child(String(ref.title ?? "(untitled)")),
+          .truncate()
+          .child(text(ref.title, "(untitled)")),
       )
       .child(stateBadge(ref, colors)),
   ];
   if (summary) children.push(div().text_size(11).text_color(colors.muted).child(summary));
+  const clickable = Boolean(url) && actions && typeof actions.openUrl === "function";
   return v_flex()
-    .id(`flints-related-${ref.kind || "issue"}-${ref.number}`)
+    .id(`flints-related-${ref.kind || "issue"}-${number}-${index}`)
     .border_1()
     .border_color(colors.border)
     .rounded(6)
     .bg(colors.bg)
     .p(10)
     .gap(5)
-    .cursor_pointer()
-    .hover((s) => s.bg(colors.hoverBg))
-    .accessibility_label(`Open related ${kindLabel} #${ref.number}`)
-    .on_click((_e, cx) => {
-      if (ref.url && actions && typeof actions.openUrl === "function") {
-        actions.openUrl(ref.url, cx);
-      }
-    })
+    .when(clickable, (el) =>
+      el
+        .cursor_pointer()
+        .hover((s) => s.bg(colors.hoverBg))
+        .focus((s) => s.bg(colors.hoverBg))
+        .role("link")
+        .accessibility_label(`Open related ${kindLabel} #${number} on GitHub`)
+        .on_click((_e, cx) => actions.openUrl(url, cx)),
+    )
     .children(children);
 }
 
-export function relatedSection(t, references, actions, opts = {}) {
-  if (!Array.isArray(references) || references.length === 0) return null;
-  const refs = references.filter((ref) => ref && typeof ref === "object");
+function uniqueRefs(references) {
+  const seen = new Map();
+  const out = [];
+  for (const raw of Array.isArray(references) ? references : []) {
+    const ref = asObject(raw);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    if (ref.number == null) continue;
+    const key = `${ref.kind || "issue"}:${ref.repo || ""}:${ref.number}`;
+    if (seen.has(key)) continue;
+    seen.set(key, true);
+    out.push(ref);
+  }
+  return out;
+}
+
+export function relatedSection(t, references, actions, _opts = {}) {
+  const refs = uniqueRefs(references);
   if (refs.length === 0) return null;
-  const colors = palette(t, Boolean(opts.gh));
+  const c = tokens(t);
+  const colors = {
+    border: c.borderMuted,
+    bg: c.bg,
+    subtle: c.subtle,
+    fg: c.fg,
+    muted: c.muted,
+    accent: c.accent,
+    hoverBg: c.hover,
+    open: c.success,
+    closed: c.danger,
+    merged: c.merged,
+  };
   return v_flex()
     .id("flints-related")
     .gap(8)
@@ -150,5 +189,9 @@ export function relatedSection(t, references, actions, opts = {}) {
           div().text_size(10.5).text_color(colors.muted).child("linked references & mentions"),
         ),
     )
-    .child(v_flex().gap(8).children(refs.map((ref) => referenceCard(ref, actions, colors))));
+    .child(
+      v_flex()
+        .gap(8)
+        .children(refs.map((ref, index) => referenceCard(ref, actions, colors, index))),
+    );
 }

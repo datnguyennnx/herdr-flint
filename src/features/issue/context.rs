@@ -8,6 +8,7 @@ const ISSUE_FIELDS: &str = "number,title,body,author,labels,state,stateReason,ur
 const TIMELINE_ISSUE_FIELDS: &str = "number,title,state,url";
 const SHOW_BODY_CHARS: usize = 500;
 const TIMELINE_BODY_CHARS: usize = 200;
+const SHOW_BODY_MAX_CHARS: usize = 20_000;
 
 pub fn show(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure> {
     let repo = repo::resolve(repo_dir)?;
@@ -16,12 +17,9 @@ pub fn show(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure> {
 
 fn show_for(repo: &Repo, gh: &str, number: u64) -> Result<Value, Failure> {
     let slug = repo.slug();
-    let (issue, comments, timeline) = fetch(gh, &slug, number, ISSUE_FIELDS)?;
+    let (issue, comments, timeline, mut warnings) = fetch(gh, &slug, number, ISSUE_FIELDS)?;
     let author = issue.get("author").and_then(|a| a.get_str("login"));
-    let labels = issue
-        .get("labels")
-        .cloned()
-        .unwrap_or_else(empty_array);
+    let labels = issue.get("labels").cloned().unwrap_or_else(empty_array);
     let linked = issue
         .get("closedByPullRequestsReferences")
         .cloned()
@@ -32,7 +30,10 @@ fn show_for(repo: &Repo, gh: &str, number: u64) -> Result<Value, Failure> {
         ("url", jsonval::opt_str(issue.get_str("url"))),
         ("title", jsonval::opt_str(issue.get_str("title"))),
         ("state", jsonval::opt_str(issue.get_str("state"))),
-        ("stateReason", jsonval::opt_str(issue.get_str("stateReason"))),
+        (
+            "stateReason",
+            jsonval::opt_str(issue.get_str("stateReason")),
+        ),
         ("author", jsonval::opt_str(author)),
         ("labels", labels),
         ("createdAt", jsonval::opt_str(issue.get_str("createdAt"))),
@@ -48,15 +49,18 @@ fn show_for(repo: &Repo, gh: &str, number: u64) -> Result<Value, Failure> {
             "conversation",
             jsonval::obj(vec![("comments", comments), ("timeline", timeline)]),
         ),
-        (
-            "links",
-            jsonval::obj(vec![("linkedPullRequests", linked)]),
-        ),
+        ("links", jsonval::obj(vec![("linkedPullRequests", linked)])),
         ("capabilities", capabilities_json()),
     ]);
-    let (references, reference_counts) =
-        refs::resolve(repo, gh, "issue", &value).unwrap_or_else(|_| refs::empty());
+    let (references, reference_counts) = match refs::resolve(repo, gh, "issue", &value) {
+        Ok(pair) => pair,
+        Err(failure) => {
+            warnings.push(format!("references unavailable: {}", failure.message));
+            refs::empty()
+        }
+    };
     attach_references(&mut value, references, reference_counts);
+    attach_warnings(&mut value, &warnings);
     Ok(value)
 }
 
@@ -67,6 +71,20 @@ fn attach_references(value: &mut Value, references: Value, counts: Value) {
     }
 }
 
+fn attach_warnings(value: &mut Value, warnings: &[String]) {
+    if let Value::Obj(fields) = value {
+        fields.push((
+            "warnings".to_string(),
+            jsonval::arr(
+                warnings
+                    .iter()
+                    .map(|warning| jsonval::string(warning.as_str()))
+                    .collect(),
+            ),
+        ));
+    }
+}
+
 pub fn timeline(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure> {
     let repo = repo::resolve(repo_dir)?;
     timeline_for(&repo, gh, number)
@@ -74,7 +92,7 @@ pub fn timeline(repo_dir: &Path, gh: &str, number: u64) -> Result<Value, Failure
 
 fn timeline_for(repo: &Repo, gh: &str, number: u64) -> Result<Value, Failure> {
     let slug = repo.slug();
-    let (issue, comments, timeline) = fetch(gh, &slug, number, TIMELINE_ISSUE_FIELDS)?;
+    let (issue, comments, timeline, warnings) = fetch(gh, &slug, number, TIMELINE_ISSUE_FIELDS)?;
     let subject = jsonval::obj(vec![
         ("repo", jsonval::string(slug)),
         ("number", jsonval::number(number)),
@@ -82,18 +100,17 @@ fn timeline_for(repo: &Repo, gh: &str, number: u64) -> Result<Value, Failure> {
         ("title", jsonval::opt_str(issue.get_str("title"))),
         ("state", jsonval::opt_str(issue.get_str("state"))),
     ]);
-    Ok(jsonval::obj(vec![
-        (
-            "schemaVersion",
-            jsonval::string("flints.issue.timeline/v1"),
-        ),
+    let mut value = jsonval::obj(vec![
+        ("schemaVersion", jsonval::string("flints.issue.timeline/v1")),
         ("kind", jsonval::string("issue")),
         ("subject", subject),
         ("workspace", workspace_json(repo)),
         ("comments", comments),
         ("timeline", timeline),
         ("capabilities", capabilities_json()),
-    ]))
+    ]);
+    attach_warnings(&mut value, &warnings);
+    Ok(value)
 }
 
 fn fetch(
@@ -101,25 +118,39 @@ fn fetch(
     slug: &str,
     number: u64,
     issue_fields: &str,
-) -> Result<(Value, Value, Value), Failure> {
+) -> Result<(Value, Value, Value, Vec<String>), Failure> {
     let gh_path = Path::new(gh);
     let issue_args = view_args(slug, number, issue_fields);
+    let issue_raw = gh::object(gh_path, &issue_args).map_err(Failure::from)?;
+    let issue = parse_value("issue", &issue_raw)?;
     let comments_path = comments_endpoint(slug, number);
     let timeline_path = timeline_endpoint(slug, number);
-    let (issue_raw, comments_raw, timeline_raw) = std::thread::scope(|scope| {
-        let issue = scope.spawn(|| gh::object(gh_path, &issue_args));
+    let (comments_raw, timeline_raw) = std::thread::scope(|scope| {
         let comments = scope.spawn(|| gh::api_pages(gh_path, &comments_path));
         let timeline = scope.spawn(|| gh::api_pages(gh_path, &timeline_path));
-        let issue = join(issue)?.map_err(Failure::from)?;
-        let comments = join(comments)?.map_err(Failure::from)?;
-        let timeline = join(timeline)?.map_err(Failure::from)?;
-        Ok::<_, Failure>((issue, comments, timeline))
-    })?;
-    Ok((
-        parse_value("issue", &issue_raw)?,
-        parse_array("comments", &comments_raw)?,
-        parse_array("timeline", &timeline_raw)?,
-    ))
+        (
+            join(comments).and_then(|result| result.map_err(Failure::from)),
+            join(timeline).and_then(|result| result.map_err(Failure::from)),
+        )
+    });
+    let mut warnings = Vec::new();
+    let comments = optional_array(comments_raw, "comments", &mut warnings);
+    let timeline = optional_array(timeline_raw, "timeline", &mut warnings);
+    Ok((issue, comments, timeline, warnings))
+}
+
+fn optional_array(
+    result: Result<String, Failure>,
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> Value {
+    match result.and_then(|raw| parse_array(label, &raw)) {
+        Ok(value) => value,
+        Err(failure) => {
+            warnings.push(format!("{label} unavailable: {}", failure.message));
+            empty_array()
+        }
+    }
 }
 
 fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> Result<T, Failure> {
@@ -217,11 +248,19 @@ pub fn render_show_md(v: &Value) -> String {
         .and_then(|issue| issue.get_str("body"))
         .unwrap_or("")
         .trim();
-    lines.push(if body.is_empty() {
-        "(no description)".to_string()
+    if body.is_empty() {
+        lines.push("(no description)".to_string());
     } else {
-        body.to_string()
-    });
+        let (shown, truncated) = bound_text(body, SHOW_BODY_MAX_CHARS);
+        lines.push(shown);
+        if truncated {
+            lines.push(format!(
+                "(body truncated: showing {} of {} characters; use --json for full body)",
+                SHOW_BODY_MAX_CHARS,
+                body.chars().count()
+            ));
+        }
+    }
     lines.push(String::new());
 
     lines.push("## Conversation".to_string());
@@ -259,6 +298,7 @@ pub fn render_show_md(v: &Value) -> String {
         lines.extend(linked_lines);
     }
 
+    push_warnings(&mut lines, v);
     lines.push(String::new());
     lines.push("capabilities: read-only".to_string());
     let mut out = lines.join("\n");
@@ -302,11 +342,35 @@ pub fn render_timeline_md(v: &Value) -> String {
         }
     }
 
+    push_warnings(&mut lines, v);
     lines.push(String::new());
     lines.push("capabilities: read-only".to_string());
     let mut out = lines.join("\n");
     out.push('\n');
     out
+}
+
+fn push_warnings(lines: &mut Vec<String>, v: &Value) {
+    let Some(items) = v.get("warnings").and_then(Value::as_arr) else {
+        return;
+    };
+    let warnings: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+    if warnings.is_empty() {
+        return;
+    }
+    lines.push(String::new());
+    lines.push("## Warnings".to_string());
+    for warning in warnings {
+        lines.push(format!("- {warning}"));
+    }
+}
+
+fn bound_text(text: &str, max: usize) -> (String, bool) {
+    if text.chars().count() <= max {
+        (text.to_string(), false)
+    } else {
+        (text.chars().take(max).collect(), true)
+    }
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -394,25 +458,108 @@ fn timeline_line(item: &Value) -> Option<String> {
                 .map(str::to_string)
         })
         .or_else(|| item.get_str("label").map(str::to_string));
-    if event.is_empty() && actor.is_empty() && date.is_empty() && detail.is_none() {
+    let target = timeline_target(item);
+    if event.is_empty()
+        && actor.is_empty()
+        && date.is_empty()
+        && detail.is_none()
+        && target.is_none()
+    {
         return None;
     }
-    let mut parts: Vec<&str> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     if !date.is_empty() {
-        parts.push(date);
+        parts.push(date.to_string());
     }
     if !actor.is_empty() {
-        parts.push(actor);
+        parts.push(actor.to_string());
     }
     if !event.is_empty() {
-        parts.push(event);
+        parts.push(event.to_string());
     }
     if let Some(detail) = detail.as_deref() {
         if !detail.is_empty() {
-            parts.push(detail);
+            parts.push(detail.to_string());
         }
     }
+    if let Some(target) = target {
+        parts.push(target);
+    }
     Some(format!("- {}", parts.join(" · ")))
+}
+
+fn timeline_target(item: &Value) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(issue) = item.get("source").and_then(|source| source.get("issue")) {
+        let repo = issue.get_str("repository_url").and_then(api_repo_slug);
+        let number = issue.get_u64("number");
+        let is_pr = issue
+            .get("pull_request")
+            .map(|value| !value.is_null())
+            .unwrap_or(false);
+        let target = match (repo, number) {
+            (Some(repo), Some(number)) => format!("{repo}#{number}"),
+            (None, Some(number)) => format!("#{number}"),
+            (Some(repo), None) => repo,
+            (None, None) => String::new(),
+        };
+        let mut text = String::new();
+        if !target.is_empty() {
+            text.push_str(if is_pr { "PR " } else { "issue " });
+            text.push_str(&target);
+        }
+        if let Some(title) = issue
+            .get_str("title")
+            .filter(|title| !title.trim().is_empty())
+        {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&summary(title, 100));
+        }
+        if let Some(url) = issue
+            .get_str("html_url")
+            .or_else(|| issue.get_str("url"))
+            .filter(|url| !url.is_empty())
+        {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(url);
+        }
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    if let Some(sha) = item
+        .get_str("commit_id")
+        .or_else(|| item.get_str("sha"))
+        .filter(|sha| !sha.is_empty())
+    {
+        parts.push(format!("commit {sha}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+fn api_repo_slug(url: &str) -> Option<String> {
+    let parts: Vec<&str> = url
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let owner = parts[parts.len() - 2];
+    let name = parts[parts.len() - 1];
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(format!("{owner}/{name}"))
 }
 
 fn pr_line(item: &Value) -> Option<String> {
@@ -507,14 +654,20 @@ mod tests {
             Some("https://github.com/ada/herdr/issues/7")
         );
         assert_eq!(
-            subject.get("labels").and_then(|l| l.as_arr()).map(|l| l.len()),
+            subject
+                .get("labels")
+                .and_then(|l| l.as_arr())
+                .map(|l| l.len()),
             Some(1)
         );
         let workspace = value.get("workspace").unwrap();
         assert_eq!(workspace.get_str("root"), Some("/tmp/herdr-flints"));
         assert_eq!(workspace.get_str("owner"), Some("ada"));
         assert_eq!(workspace.get_str("repo"), Some("herdr"));
-        assert_eq!(value.get("issue").and_then(|i| i.get_u64("number")), Some(7));
+        assert_eq!(
+            value.get("issue").and_then(|i| i.get_u64("number")),
+            Some(7)
+        );
         let conversation = value.get("conversation").unwrap();
         assert_eq!(
             conversation
@@ -539,7 +692,10 @@ mod tests {
         assert_eq!(capabilities.get_bool("read"), Some(true));
         assert_eq!(capabilities.get_bool("write"), Some(false));
         assert_eq!(
-            value.get("references").and_then(|r| r.as_arr()).map(|a| a.len()),
+            value
+                .get("references")
+                .and_then(|r| r.as_arr())
+                .map(|a| a.len()),
             Some(0)
         );
         let counts = value.get("referenceCounts").unwrap();
@@ -563,18 +719,22 @@ mod tests {
         assert_eq!(subject.get_str("title"), Some("Fix"));
         assert_eq!(subject.get_str("state"), Some("OPEN"));
         assert_eq!(
-            value.get("comments").and_then(|c| c.as_arr()).map(|a| a.len()),
+            value
+                .get("comments")
+                .and_then(|c| c.as_arr())
+                .map(|a| a.len()),
             Some(1)
         );
         assert_eq!(
-            value.get("timeline").and_then(|c| c.as_arr()).map(|a| a.len()),
+            value
+                .get("timeline")
+                .and_then(|c| c.as_arr())
+                .map(|a| a.len()),
             Some(1)
         );
         assert!(value.get("workspace").is_some());
         assert_eq!(
-            value
-                .get("capabilities")
-                .and_then(|c| c.get_bool("write")),
+            value.get("capabilities").and_then(|c| c.get_bool("write")),
             Some(false)
         );
     }
@@ -639,5 +799,64 @@ mod tests {
         assert!(render_show_md(&null).contains("capabilities: read-only"));
         assert!(render_timeline_md(&empty).contains("capabilities: read-only"));
         assert!(render_timeline_md(&null).contains("capabilities: read-only"));
+    }
+
+    #[test]
+    fn render_show_md_bounds_long_body_and_shows_warnings() {
+        let long = "x".repeat(SHOW_BODY_MAX_CHARS + 500);
+        let fixture = format!(
+            r#"{{"subject":{{"number":7,"title":"Long"}},"issue":{{"body":"{long}"}},"warnings":["timeline unavailable: HTTP 500"]}}"#
+        );
+        let md = render_show_md(&Value::parse(&fixture).unwrap());
+        assert!(md.contains("body truncated"));
+        assert!(!md.contains(&"x".repeat(SHOW_BODY_MAX_CHARS + 1)));
+        assert!(md.contains("timeline unavailable"));
+    }
+
+    #[test]
+    fn render_timeline_md_enriches_cross_references_and_commits() {
+        let value = Value::parse(
+            r#"{"subject":{"number":7,"title":"Fix"},"comments":[],"timeline":[
+              {"event":"cross-referenced","actor":{"login":"bob"},"created_at":"2026-01-05T00:00:00Z","commit_id":"deadbeef1234","source":{"issue":{"number":9,"title":"Fix crash","html_url":"https://github.com/ada/herdr/pull/9","repository_url":"https://api.github.com/repos/ada/herdr","pull_request":{"url":"https://api.github.com/repos/ada/herdr/pulls/9"}}}}
+            ]}"#,
+        )
+        .unwrap();
+        let md = render_timeline_md(&value);
+        assert!(md.contains("PR ada/herdr#9 Fix crash https://github.com/ada/herdr/pull/9"));
+        assert!(md.contains("commit deadbeef1234"));
+    }
+
+    #[test]
+    fn show_surfaces_optional_and_reference_warnings() {
+        let issue = r#"{"number":7,"title":"Fix","body":"see #9","author":{"login":"ada"},"labels":[],"state":"OPEN","url":"https://github.com/ada/herdr/issues/7","closedByPullRequestsReferences":[]}"#;
+        let comments =
+            r#"[{"user":{"login":"bob"},"created_at":"2026-01-02T03:00:00Z","body":"hi"}]"#;
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *comments*) printf '%s' '{comments}' ;;\n  *timeline*) exit 1 ;;\n  *--json*) printf '%s' '{issue}' ;;\n  *) exit 1 ;;\nesac\n"
+        );
+        let gh = FakeGh::new("issue-warnings", &script);
+        let repo = repo::sample();
+        let value = show_for(&repo, gh.path.to_str().unwrap(), 7).unwrap();
+        let warnings: Vec<&str> = value
+            .get("warnings")
+            .and_then(Value::as_arr)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("timeline unavailable")));
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("references unavailable")));
+        assert_eq!(
+            value
+                .get("conversation")
+                .and_then(|c| c.get("timeline"))
+                .and_then(Value::as_arr)
+                .map(|a| a.len()),
+            Some(0)
+        );
     }
 }

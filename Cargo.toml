@@ -2,8 +2,10 @@
 name = "herdr-flints"
 version = "0.1.0"
 edition = "2021"
-description = "Std-only helper binary for the herdr-flints Herdr app mod starter"
+description = "Std-only helper CLI for the herdr-flints Herdr app mod"
 license = "MIT"
+repository = "https://github.com/datnguyennnx/herdr-flint"
+readme = "README.md"
 publish = false
 
 [[bin]]

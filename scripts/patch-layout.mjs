@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 
 function fail(message) {
   console.error(`patch-layout: ${message}`);
@@ -21,6 +21,9 @@ try {
   root = JSON.parse(raw);
 } catch (err) {
   fail(`invalid JSON in ${filePath}: ${err.message}`);
+}
+if (!root || typeof root !== "object" || Array.isArray(root)) {
+  fail(`unsupported layout shape in ${filePath}: expected a JSON object`);
 }
 
 const sheetTabs = [];
@@ -51,13 +54,23 @@ if (flintsTabs.length > 0) {
 }
 
 sheetTabs[0].mod = "flints-tabs";
-if (root && typeof root === "object" && !Array.isArray(root) && typeof root.title === "string") {
+if (typeof root.title === "string") {
   root.title = "Herdr (Flints)";
 }
 
+const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+const output = JSON.stringify(root, null, 2).replace(/\n/g, eol) + eol;
+const tmpPath = `${filePath}.flints-tmp-${process.pid}`;
+let mode = 0o644;
 try {
-  writeFileSync(filePath, JSON.stringify(root, null, 2) + "\n", "utf8");
+  mode = statSync(filePath).mode & 0o777;
+  writeFileSync(tmpPath, output, { encoding: "utf8", mode });
+  chmodSync(tmpPath, mode);
+  renameSync(tmpPath, filePath);
 } catch (err) {
+  try {
+    rmSync(tmpPath, { force: true });
+  } catch {}
   fail(`cannot write ${filePath}: ${err.message}`);
 }
 

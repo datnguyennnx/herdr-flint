@@ -1,24 +1,54 @@
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { theme, run, closeOverlay, focused, window, exec, checking } from "herdr";
-import { fetchIssueList, fetchPrList, fetchIssueDetail, fetchPrDetail } from "./lib/api.js";
-import { LIST_STALE_MS, DETAIL_STALE_MS, CACHE, cachePut } from "./core/cache.js";
-import { viewProps, resolveCwd } from "./core/context.js";
-import { listState, issueDetailState, prDetailState } from "./core/state.js";
-import { createActions } from "./core/actions.js";
 import {
-  getCachedSolveAgents,
-  areSolveAgentsFresh,
-  listSolveAgents,
-  launchSolve,
+  theme, run, closeOverlay, focused, window, exec, checking, settings, nextCommand,
+} from "herdr";
+import { fetchIssueList, fetchPrList, fetchIssueDetail, fetchPrDetail } from "./lib/api.js";
+import {
+  LIST_STALE_MS, DETAIL_STALE_MS, CACHE, cachePut, listCacheKey, detailCacheKey,
+  findListCache, findDetailCache,
+} from "./core/cache.js";
+import { viewProps, resolveCwd, isOwnPaneFocused, isPaneInActiveTab } from "./core/context.js";
+import {
+  listState, issueDetailState, prDetailState, makeSolveTarget, targetFromItem,
+  sameSolveTarget, sameRepoIdentity, normalizeRepoInfo, parseSolveTargetKey, isClosedItem,
+} from "./core/state.js";
+import { createActions, parseTrustedUrl, trustedHostsFromSettings } from "./core/actions.js";
+import {
+  getCachedSolveAgents, areSolveAgentsFresh, listSolveAgents, launchSolve,
+  getSolveAgentsError, rescanSolveAgents, getLastSolveAgentKey, rememberSolveAgent,
+  classifySolveResult, SOLVE_STATUS,
 } from "./features/solve/client.js";
 import { renderList } from "./views/list.js";
 import { renderDetail, prepareDetail } from "./views/detail.js";
 import { renderPrDetail, preparePrDetail } from "./views/pr_detail.js";
 
 const NO_PANE = "Open this panel next to a terminal pane.";
+const MISSING_CWD = "Missing working directory.";
+const STALE_DATA = "Data is stale; refresh before launching.";
+const POLL_INTERVAL_MS = 30000;
+const POLL_BACKOFF_MAX_MS = 5 * 60 * 1000;
+const FOCUS_WALK_MAX = 10;
+const FOCUS_WALK_DELAY_MS = 120;
 const DOWN_KEYS = new Set(["down", "arrowdown", "j"]);
 const UP_KEYS = new Set(["up", "arrowup", "k"]);
+
+function errorText(err) {
+  return String(err && err.message ? err.message : err);
+}
+
+function notifyCx(cx) {
+  try { cx?.notify?.(); } catch {}
+}
+
+function fingerprint(value) {
+  try { return JSON.stringify(value); } catch { return null; }
+}
+
+function repoSlug(repo) {
+  const info = normalizeRepoInfo(repo);
+  return info && info.owner && info.repo ? `${info.owner}/${info.repo}` : null;
+}
 
 function isReloadShortcut(event) {
   const ks = String(event?.keystroke || "").toLowerCase();
@@ -32,9 +62,26 @@ export default class FlintsPanel extends View {
   init(_props, cx) {
     const p = viewProps();
     this.handle = cx.focus_handle();
+    this.isChecking = typeof checking === "function" && checking();
     this.generation = 0;
     this.issueGen = 0;
     this.prGen = 0;
+    this.listInflight = { issues: false, prs: false };
+    this.detailInflight = false;
+    this.opening = false;
+    this.focusWalk = false;
+    this.closed = false;
+    this.agentsLoading = false;
+    this.pollFailures = 0;
+    this.nextPollAt = 0;
+    this.lastGoodAt = 0;
+    this.listLoaded = { issues: false, prs: false };
+    this.detailLoaded = false;
+    this.detailTarget = null;
+    this.detailRepo = null;
+    this.issueFingerprint = null;
+    this.prFingerprint = null;
+    this.isOverlay = Boolean(p.overlay);
     const detailView = p.view === "detail";
     this.isPrKind = detailView && p.kind === "pr";
     this.isPr = this.isPrKind && Boolean(p.number);
@@ -42,278 +89,463 @@ export default class FlintsPanel extends View {
     this.number = p.number ?? null;
     this.cwdValue = p.cwd ?? resolveCwd(p);
     this.state = this.isPrKind ? prDetailState() : this.isDetail ? issueDetailState() : listState();
-    this.load(cx);
     const cachedAgents = getCachedSolveAgents();
-    if (cachedAgents) {
-      this.state = { ...this.state, solveAgents: cachedAgents, solveAgentsLoaded: true };
+    this.state = {
+      ...this.state,
+      solveAgents: cachedAgents || this.state.solveAgents,
+      solveAgentsLoaded: Boolean(cachedAgents),
+      solveAgentsError: getSolveAgentsError(),
+      solveLastAgentKey: getLastSolveAgentKey(),
+    };
+    if (this.isChecking) return;
+    if (this.isOverlay || (this.isDetail && isOwnPaneFocused(p.pane))) this.focusSelf();
+    this.load(cx);
+    if (typeof nextCommand === "function") {
+      try {
+        this.commandTask = cx.spawn(async (spawned) => {
+          for (;;) {
+            let command;
+            try {
+              command = await nextCommand();
+            } catch {
+              return;
+            }
+            if (this.closed) return;
+            if (command === "focus") {
+              this.focusSelf();
+              notifyCx(spawned);
+            } else if (command === "refresh") {
+              this.load(spawned, { force: true });
+            }
+          }
+        });
+      } catch {}
     }
-    if (!(typeof checking === "function" && checking())) {
-      cx.spawn(async (spawned) => {
-        try {
-          const agents = await listSolveAgents();
-          this.state = { ...this.state, solveAgents: agents, solveAgentsLoaded: true };
-          spawned.notify();
-        } catch (_) {
-          this.state = { ...this.state, solveAgentsLoaded: true };
-          spawned.notify();
-        }
-      });
+    if (cx.timer && typeof cx.timer.every === "function") {
+      this.poll = cx.timer.every(POLL_INTERVAL_MS, (tick) => this.pollTick(tick));
     }
-    this.poll = cx.timer.every(30000, (tick) => {
-      if (window()?.visible === false) return;
-      const busy = this.isDetail
-        ? this.state.loading
-        : this.state.tab === "prs"
-          ? this.state.prLoading
-          : this.state.loading;
-      if (!busy) this.load(tick, { force: true });
-    });
+    try { this.loadSolveAgents(cx); } catch {}
   }
 
-  load(cx, { force = false } = {}) {
-    if (this.isDetail) return this.loadDetail(cx, { force });
-    return this.loadList(this.state.tab, cx, { force });
+  async close(_cx) {
+    this.closed = true;
+    try { this.poll?.cancel?.(); } catch {}
+    try { this.commandTask?.cancel?.(); } catch {}
+    try { this.handle?.release?.(); } catch {}
+  }
+
+  focusSelf() {
+    try {
+      if (this.handle && typeof this.handle.focus === "function") this.handle.focus();
+    } catch {}
+  }
+
+  setState(patch, cx) {
+    this.state = { ...this.state, ...patch };
+    if (cx) notifyCx(cx);
+  }
+
+  solveFailure(error, cx) {
+    this.setState(
+      {
+        solveBusy: false,
+        solveMenuOpen: false,
+        solveTarget: null,
+        solveResult: null,
+        solveError: error,
+        solveNote: null,
+        solveWarning: null,
+      },
+      cx,
+    );
+  }
+
+  pollTick(cx) {
+    if (this.closed || this.isChecking) return;
+    const w = typeof window === "function" ? window() : null;
+    if (w && (w.visible === false || w.active === false)) return;
+    if (this.state.solveMenuOpen || this.state.solveBusy || this.opening) return;
+    if (!isPaneInActiveTab(viewProps().pane)) return;
+    if (this.detailInflight || this.listInflight.issues || this.listInflight.prs) return;
+    const now = Date.now();
+    if (now < this.nextPollAt) return;
+    const ttl = this.isDetail ? DETAIL_STALE_MS : LIST_STALE_MS;
+    if (this.lastGoodAt && now - this.lastGoodAt < ttl) return;
+    this.load(cx, { force: false, reason: "poll" });
+  }
+
+  recordLoadOutcome(ok) {
+    if (ok) {
+      this.pollFailures = 0;
+      this.nextPollAt = 0;
+      this.lastGoodAt = Date.now();
+      return;
+    }
+    this.pollFailures = Math.min(this.pollFailures + 1, 5);
+    this.nextPollAt =
+      Date.now() + Math.min(POLL_BACKOFF_MAX_MS, POLL_INTERVAL_MS * 2 ** (this.pollFailures - 1));
+  }
+
+  load(cx, opts = {}) {
+    if (this.isChecking) return;
+    if (this.isDetail) return this.loadDetail(cx, opts);
+    return this.loadList(this.state.tab, cx, opts);
   }
 
   loadList(kind, cx, { force = false } = {}) {
+    if (kind !== "issues" && kind !== "prs") return;
     const isPrs = kind === "prs";
-    const generation = isPrs ? (this.prGen += 1) : (this.issueGen += 1);
+    const flag = isPrs ? "prs" : "issues";
+    if (this.listInflight[flag]) return;
     const cwd = this.cwdValue;
     const cache = isPrs ? CACHE.prs : CACHE.list;
-    const cached = cwd ? cache.get(cwd) : null;
-
+    const cached = cwd ? findListCache(cache, kind, cwd, this.state.repo) : null;
     if (cached) {
       this.showCachedList(kind, cached);
       cx.notify();
-      if (!force && Date.now() - cached.at < LIST_STALE_MS) return;
+      if (!force && Date.now() - (cached.at || 0) < LIST_STALE_MS) return;
     }
-
     if (!cwd) {
-      if (cached) return;
-      this.state = isPrs
-        ? { ...this.state, prLoading: false, prError: NO_PANE }
-        : { ...this.state, loading: false, error: NO_PANE };
-      cx.notify();
+      const stale = Boolean(cached) || this.listLoaded[flag];
+      this.setState(
+        isPrs
+          ? { prLoading: false, prError: NO_PANE, stale, staleAt: stale ? Date.now() : null }
+          : { loading: false, error: NO_PANE, stale, staleAt: stale ? Date.now() : null },
+        cx,
+      );
       return;
     }
-
-    if (!cached) {
-      this.state = isPrs
-        ? { ...this.state, prLoading: true, prError: null }
-        : { ...this.state, loading: true, error: null };
-      cx.notify();
+    const existing = Boolean(cached) || this.listLoaded[flag];
+    if (!existing) {
+      this.setState(isPrs ? { prLoading: true, prError: null } : { loading: true, error: null }, cx);
     }
-
-    cx.spawn(async (spawned) => {
+    const generation = isPrs ? (this.prGen += 1) : (this.issueGen += 1);
+    this.listInflight[flag] = true;
+    const runLoad = async (spawned) => {
       let payload;
       try {
         payload = isPrs ? await fetchPrList(cwd) : await fetchIssueList(cwd);
       } catch (err) {
-        payload = { ok: false, error: "exec", message: String(err && err.message ? err.message : err) };
+        payload = { ok: false, error: "exec", message: errorText(err) };
       }
-      if (generation !== (isPrs ? this.prGen : this.issueGen)) return;
-      if (!payload.ok && cached) return;
-      const items = payload.ok && Array.isArray(payload.items) ? payload.items : [];
-      const active = this.state.tab === kind;
-      const selected = active ? Math.min(this.state.selected, Math.max(items.length - 1, 0)) : this.state.selected;
-      const error = payload.ok ? null : payload.message || payload.error;
-      if (isPrs) {
-        const repo = payload.ok ? (payload.repo ?? null) : this.state.repo;
-        this.state = { ...this.state, prLoading: false, prError: error, repo, prItems: items, selected };
-        if (payload.ok) cachePut(cache, cwd, { repo, items, at: Date.now() });
-      } else {
-        const repo = payload.ok ? (payload.repo ?? null) : null;
-        this.state = { ...this.state, loading: false, error, repo, items, selected };
-        if (payload.ok) cachePut(cache, cwd, { repo, items, at: Date.now() });
+      if (generation === (isPrs ? this.prGen : this.issueGen)) {
+        this.applyListPayload(kind, payload, cwd, cached);
       }
-      spawned.notify();
-    });
+      this.listInflight[flag] = false;
+      notifyCx(spawned);
+    };
+    try { cx.spawn(runLoad); } catch (err) { this.listInflight[flag] = false; this.fail(err, cx); }
+  }
+
+  findTargetInItems(target, items, kind, repo) {
+    if (!target || !Array.isArray(items)) return null;
+    const itemKind = kind === "prs" || kind === "pr" ? "pr" : "issue";
+    return items.find((item) => {
+      if (!item) return false;
+      const itemTarget = targetFromItem(item, itemKind, repo);
+      return Boolean(itemTarget && sameSolveTarget(itemTarget, target));
+    }) || null;
+  }
+
+  retainedTarget(solveTarget, items, kind, repo, repoChanged) {
+    if (!solveTarget) return { solveMenuOpen: this.state.solveMenuOpen, solveTarget };
+    const current = this.findTargetInItems(solveTarget, items, kind, repo);
+    return {
+      solveMenuOpen: this.state.solveMenuOpen && Boolean(current) && !isClosedItem(current) && !repoChanged,
+      solveTarget: current && !isClosedItem(current) && !repoChanged ? solveTarget : null,
+    };
+  }
+
+  applyListPayload(kind, payload, cwd, cached) {
+    const isPrs = kind === "prs";
+    const flag = isPrs ? "prs" : "issues";
+    const cache = isPrs ? CACHE.prs : CACHE.list;
+    const now = Date.now();
+    if (!payload || !payload.ok) {
+      const error = payload?.message || payload?.error || "Request failed.";
+      const preserve = Boolean(cached) || this.listLoaded[flag];
+      if (!preserve) {
+        this.setState(
+          isPrs
+            ? { prLoading: false, prError: error, prItems: [], stale: false, staleAt: null }
+            : { loading: false, error, items: [], stale: false, staleAt: null },
+        );
+        this.recordLoadOutcome(false);
+        return;
+      }
+      const items = isPrs ? this.state.prItems : this.state.items;
+      const selected = Math.min(this.state.selected, Math.max((items?.length || 0) - 1, 0));
+      this.setState(
+        isPrs
+          ? { prLoading: false, prError: error, selected, stale: true, staleAt: now }
+          : { loading: false, error, selected, stale: true, staleAt: now },
+      );
+      this.recordLoadOutcome(false);
+      return;
+    }
+    const prevRepo = normalizeRepoInfo(this.state.repo);
+    const repo = normalizeRepoInfo(payload.repo) ?? prevRepo;
+    const repoChanged = Boolean(prevRepo && repo && !sameRepoIdentity(prevRepo, repo));
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    const active = this.state.tab === kind;
+    const base = repoChanged ? 0 : this.state.selected;
+    const selected = active ? Math.min(base, Math.max(items.length - 1, 0)) : base;
+    const solve = this.retainedTarget(this.state.solveTarget, items, kind, repo, repoChanged);
+    if (isPrs) {
+      this.setState({
+        prLoading: false, prError: null, repo, prItems: items, selected, ...solve,
+        stale: false, staleAt: null, lastUpdatedAt: now,
+      });
+    } else {
+      this.setState({
+        loading: false, error: null, repo, items, selected, ...solve,
+        stale: false, staleAt: null, lastUpdatedAt: now,
+      });
+    }
+    this.listLoaded[flag] = true;
+    cachePut(cache, listCacheKey(kind, cwd, repo), { repo, items, at: now });
+    this.recordLoadOutcome(true);
   }
 
   showCachedList(kind, cached) {
+    const isPrs = kind === "prs";
+    const flag = isPrs ? "prs" : "issues";
     const items = Array.isArray(cached.items) ? cached.items : [];
+    const repo = normalizeRepoInfo(cached.repo) ?? normalizeRepoInfo(this.state.repo);
+    const repoChanged = Boolean(this.state.repo && repo && !sameRepoIdentity(this.state.repo, repo));
     const active = this.state.tab === kind;
-    const selected = active ? Math.min(this.state.selected, Math.max(items.length - 1, 0)) : this.state.selected;
-    const repo = cached.repo ?? null;
-    if (kind === "prs") {
-      this.state = { ...this.state, prLoading: false, prError: null, repo, prItems: items, selected };
-      return;
+    const base = repoChanged ? 0 : this.state.selected;
+    const selected = active ? Math.min(base, Math.max(items.length - 1, 0)) : base;
+    const solve = this.retainedTarget(this.state.solveTarget, items, kind, repo, repoChanged);
+    if (isPrs) {
+      this.setState({
+        prLoading: false, prError: null, repo, prItems: items, selected, ...solve,
+        stale: false, staleAt: null,
+      });
+    } else {
+      this.setState({
+        loading: false, error: null, repo, items, selected, ...solve,
+        stale: false, staleAt: null,
+      });
     }
-    this.state = { ...this.state, loading: false, error: null, repo, items, selected };
+    this.listLoaded[flag] = true;
+    const at = Number.isFinite(cached.at) ? cached.at : 0;
+    if (at > this.lastGoodAt) this.lastGoodAt = at;
   }
 
   switchTab(tab, cx) {
     if (tab !== "issues" && tab !== "prs") return;
     if (this.isDetail || this.state.tab === tab) return;
-    this.state = {
-      ...this.state,
-      tab,
-      selected: 0,
-      solveMenuOpen: false,
-      solveTarget: null,
-      solveError: null,
-      solveNote: null,
-    };
+    this.setState({
+      tab, selected: 0, solveMenuOpen: false, solveTarget: null,
+      solveResult: null, solveError: null, solveNote: null, solveWarning: null,
+    });
     this.loadList(tab, cx);
   }
 
   setPrTab(tab, cx) {
     if (tab !== "conversation" && tab !== "commits" && tab !== "files") return;
     if (this.state.prTab === tab) return;
-    this.state = { ...this.state, prTab: tab };
-    cx.notify();
+    this.setState({ prTab: tab }, cx);
   }
 
   loadDetail(cx, { force = false } = {}) {
+    if (this.detailInflight) return;
     const generation = (this.generation += 1);
     const cwd = this.cwdValue;
     const isPr = this.isPrKind;
+    const kind = isPr ? "pr" : "issue";
     const cache = isPr ? CACHE.prDetail : CACHE.detail;
-    const key = `${cwd}#${this.number}`;
-    const cached = cwd ? cache.get(key) : null;
-
+    const hasNumber = this.number !== null && this.number !== undefined;
+    const cached = cwd && hasNumber ? findDetailCache(cache, kind, cwd, this.number, this.state.repo) : null;
     if (cached) {
       this.showCachedDetail(cached);
       cx.notify();
-      if (!force && Date.now() - cached.at < DETAIL_STALE_MS) return;
+      if (!force && Date.now() - (cached.at || 0) < DETAIL_STALE_MS) return;
     }
-
-    if (!cwd || !this.number) {
-      if (cached) return;
-      const error = isPr ? "This pane lost its PR number." : "This pane lost its issue number.";
-      this.state = { ...this.state, loading: false, error };
-      cx.notify();
+    if (!cwd || !hasNumber) {
+      const error = !cwd
+        ? MISSING_CWD
+        : isPr ? "This pane lost its PR number." : "This pane lost its issue number.";
+      const stale = Boolean(this.state.issue || this.state.pr) || this.detailLoaded;
+      this.setState({ loading: false, error, stale, staleAt: stale ? Date.now() : null }, cx);
       return;
     }
-
-    if (!cached) {
-      this.state = { ...this.state, loading: true, error: null };
-      cx.notify();
-    }
-
-    cx.spawn(async (spawned) => {
+    const existing = Boolean(cached) || this.detailLoaded || Boolean(this.state.issue || this.state.pr);
+    if (!existing) this.setState({ loading: true, error: null }, cx);
+    this.detailInflight = true;
+    const runLoad = async (spawned) => {
       let payload;
       try {
         payload = isPr ? await fetchPrDetail(cwd, this.number) : await fetchIssueDetail(cwd, this.number);
       } catch (err) {
-        payload = { ok: false, error: "exec", message: String(err && err.message ? err.message : err) };
+        payload = { ok: false, error: "exec", message: errorText(err) };
       }
-      if (generation !== this.generation) return;
-      if (!payload.ok && cached) return;
-      if (isPr) this.applyPrDetail(payload, cache, key);
-      else this.applyIssueDetail(payload, cache, key);
-      spawned.notify();
+      if (generation === this.generation) {
+        if (isPr) this.applyPrDetail(payload, cache, null, cwd);
+        else this.applyIssueDetail(payload, cache, null, cwd);
+      }
+      this.detailInflight = false;
+      notifyCx(spawned);
+    };
+    try { cx.spawn(runLoad); } catch (err) { this.detailInflight = false; this.fail(err, cx); }
+  }
+
+  detailTargetFor(kind, number, repo) {
+    const info = normalizeRepoInfo(repo);
+    if (!info) return null;
+    return makeSolveTarget({ host: info.host, owner: info.owner, repo: info.repo, kind, number });
+  }
+
+  markDetailTargetLost(message) {
+    const p = viewProps();
+    this.setState({
+      solveMenuOpen: false, solveTarget: null, loading: false,
+      error: message, stale: true, staleAt: Date.now(),
     });
+    if (p.overlay) {
+      try { closeOverlay(p.overlay); } catch {}
+    }
+  }
+
+  applyDetailFailure(payload, isPr) {
+    const message = payload?.message || payload?.error || "Request failed.";
+    const hasData = isPr
+      ? Boolean(this.state.pr) || this.detailLoaded
+      : Boolean(this.state.issue) || this.detailLoaded;
+    this.setState({
+      loading: false, error: message, stale: hasData, staleAt: hasData ? Date.now() : null,
+      ...(hasData ? {} : isPr
+        ? { pr: null, files: [], prepared: null, references: [], report: null }
+        : { issue: null, blocks: [], codeStates: [], comments: [], references: [], report: null }),
+    });
+    this.recordLoadOutcome(false);
+  }
+
+  applyPrData(repo, pr, files, references, report, fresh, cache, cwd, key, now) {
+    const fp = fingerprint({ repo, pr, files, references, report });
+    const unchanged = fp !== null && fp === this.prFingerprint && this.state.prepared;
+    const prepared = unchanged ? this.state.prepared : pr ? preparePrDetail(theme(), pr, files) : null;
+    if (fp !== null) this.prFingerprint = fp;
+    this.detailLoaded = true;
+    this.setState({
+      loading: false, error: null, stale: false, staleAt: null,
+      ...(fresh ? { lastUpdatedAt: now } : {}), repo, pr, files, references, report, prepared,
+    });
+    const cacheKey = cwd ? detailCacheKey("pr", cwd, this.number, repo) : key;
+    if (fresh && pr && cache && cacheKey) {
+      cachePut(cache, cacheKey, { pr, files, repo, references, report, at: now });
+    }
+  }
+
+  applyIssueData(repo, issue, comments, references, report, fresh, cache, cwd, key, now) {
+    const fp = fingerprint({ repo, issue, comments, references, report });
+    const unchanged = fp !== null && fp === this.issueFingerprint && Array.isArray(this.state.blocks);
+    const content = unchanged
+      ? { blocks: this.state.blocks, codeStates: this.state.codeStates }
+      : issue ? prepareDetail(theme(), issue) : { blocks: [], codeStates: [] };
+    if (fp !== null) this.issueFingerprint = fp;
+    this.detailLoaded = true;
+    this.setState({
+      loading: false, error: null, stale: false, staleAt: null,
+      ...(fresh ? { lastUpdatedAt: now } : {}), repo, issue, comments, references, report, ...content,
+    });
+    const cacheKey = cwd ? detailCacheKey("issue", cwd, this.number, repo) : key;
+    if (fresh && issue && cache && cacheKey) {
+      cachePut(cache, cacheKey, { issue, comments, references, report, repo, at: now });
+    }
   }
 
   showCachedDetail(cached) {
     const references = Array.isArray(cached.references) ? cached.references : [];
     const report = cached.report ?? null;
+    const repo = normalizeRepoInfo(cached.repo) ?? normalizeRepoInfo(this.state.repo);
     if (this.isPrKind) {
-      const files = Array.isArray(cached.files) ? cached.files : [];
-      this.state = {
-        ...this.state,
-        loading: false,
-        error: null,
-        repo: cached.repo ?? this.state.repo,
-        pr: cached.pr,
-        files,
-        references,
-        report,
-        prepared: preparePrDetail(theme(), cached.pr, files),
-      };
-      return;
+      this.applyPrData(
+        repo, cached.pr ?? null, Array.isArray(cached.files) ? cached.files : [],
+        references, report, false, null, null, null, 0,
+      );
+    } else {
+      this.applyIssueData(
+        repo, cached.issue ?? null, Array.isArray(cached.comments) ? cached.comments : [],
+        references, report, false, null, null, null, 0,
+      );
     }
-    const content = prepareDetail(theme(), cached.issue);
-    const comments = Array.isArray(cached.comments) ? cached.comments : [];
-    this.state = {
-      ...this.state,
-      loading: false,
-      error: null,
-      repo: cached.repo ?? this.state.repo,
-      issue: cached.issue,
-      comments,
-      references,
-      report,
-      ...content,
-    };
+    const at = Number.isFinite(cached.at) ? cached.at : 0;
+    if (at > this.lastGoodAt) this.lastGoodAt = at;
   }
 
-  applyPrDetail(payload, cache, key) {
-    if (!payload.ok) {
-      this.state = {
-        ...this.state,
-        loading: false,
-        error: payload.message || payload.error,
-        pr: null,
-        files: [],
-        prepared: null,
-        references: [],
-        report: null,
-      };
+  applyPrDetail(payload, cache, key, cwd = this.cwdValue) {
+    const now = Date.now();
+    if (!payload || !payload.ok) return this.applyDetailFailure(payload, true);
+    const repo = normalizeRepoInfo(payload.repo) ?? normalizeRepoInfo(this.state.repo);
+    const pr = payload.pr && typeof payload.pr === "object" ? payload.pr : null;
+    if (!pr) {
+      this.markDetailTargetLost("Pull request not available.");
+      this.recordLoadOutcome(false);
       return;
     }
-    const repo = payload.repo ?? null;
-    const pr = payload.pr ?? null;
-    const files = Array.isArray(payload.files) ? payload.files : [];
-    const references = Array.isArray(payload.references) ? payload.references : [];
-    const report = payload.report ?? null;
-    const prepared = pr ? preparePrDetail(theme(), pr, files) : null;
-    this.state = {
-      ...this.state,
-      loading: false,
-      error: null,
-      repo,
-      pr,
-      files,
-      references,
-      report,
-      prepared,
-    };
-    if (pr) cachePut(cache, key, { pr, files, repo, references, report, at: Date.now() });
+    if (pr.number === null || pr.number === undefined || Number(pr.number) !== Number(this.number)) {
+      this.markDetailTargetLost("The GitHub target changed; reopen this view.");
+      this.recordLoadOutcome(false);
+      return;
+    }
+    const target = this.detailTargetFor("pr", pr.number ?? this.number, repo);
+    const repoChanged = Boolean(this.detailRepo && repo && !sameRepoIdentity(this.detailRepo, repo));
+    if (repoChanged || (this.detailTarget && target && !sameSolveTarget(this.detailTarget, target))) {
+      this.markDetailTargetLost("The GitHub target changed; reopen this view.");
+      this.recordLoadOutcome(false);
+      return;
+    }
+    this.detailTarget = target ?? this.detailTarget;
+    this.detailRepo = repo ?? this.detailRepo;
+    this.applyPrData(
+      repo, pr, Array.isArray(payload.files) ? payload.files : [],
+      Array.isArray(payload.references) ? payload.references : [], payload.report ?? null,
+      true, cache, cwd, key, now,
+    );
+    this.recordLoadOutcome(true);
   }
 
-  applyIssueDetail(payload, cache, key) {
-    if (!payload.ok) {
-      this.state = {
-        ...this.state,
-        loading: false,
-        error: payload.message || payload.error,
-        issue: null,
-        blocks: [],
-        codeStates: [],
-        references: [],
-        report: null,
-      };
+  applyIssueDetail(payload, cache, key, cwd = this.cwdValue) {
+    const now = Date.now();
+    if (!payload || !payload.ok) return this.applyDetailFailure(payload, false);
+    const repo = normalizeRepoInfo(payload.repo) ?? normalizeRepoInfo(this.state.repo);
+    const issue = payload.issue && typeof payload.issue === "object" ? payload.issue : null;
+    if (!issue) {
+      this.markDetailTargetLost("Issue not available.");
+      this.recordLoadOutcome(false);
       return;
     }
-    const repo = payload.repo ?? null;
-    const issue = payload.issue ?? null;
-    const comments = Array.isArray(payload.comments) ? payload.comments : [];
-    const references = Array.isArray(payload.references) ? payload.references : [];
-    const report = payload.report ?? null;
-    if (issue) cachePut(cache, key, { issue, comments, references, report, repo, at: Date.now() });
-    const content = issue ? prepareDetail(theme(), issue) : { blocks: [], codeStates: [] };
-    this.state = {
-      ...this.state,
-      loading: false,
-      error: null,
-      repo,
-      issue,
-      comments,
-      references,
-      report,
-      ...content,
-    };
+    if (issue.number === null || issue.number === undefined || Number(issue.number) !== Number(this.number)) {
+      this.markDetailTargetLost("The GitHub target changed; reopen this view.");
+      this.recordLoadOutcome(false);
+      return;
+    }
+    const target = this.detailTargetFor("issue", issue.number ?? this.number, repo);
+    const repoChanged = Boolean(this.detailRepo && repo && !sameRepoIdentity(this.detailRepo, repo));
+    if (repoChanged || (this.detailTarget && target && !sameSolveTarget(this.detailTarget, target))) {
+      this.markDetailTargetLost("The GitHub target changed; reopen this view.");
+      this.recordLoadOutcome(false);
+      return;
+    }
+    this.detailTarget = target ?? this.detailTarget;
+    this.detailRepo = repo ?? this.detailRepo;
+    this.applyIssueData(
+      repo, issue, Array.isArray(payload.comments) ? payload.comments : [],
+      Array.isArray(payload.references) ? payload.references : [], payload.report ?? null,
+      true, cache, cwd, key, now,
+    );
+    this.recordLoadOutcome(true);
   }
 
   fail(err, cx) {
-    this.state = { ...this.state, error: String(err && err.message ? err.message : err) };
-    cx.notify();
+    this.setState({ error: errorText(err) }, cx);
   }
 
   activeItems() {
-    return this.state.tab === "prs" ? this.state.prItems : this.state.items;
+    const items = this.state.tab === "prs" ? this.state.prItems : this.state.items;
+    return Array.isArray(items) ? items : [];
   }
 
   move(delta, cx) {
@@ -321,88 +553,242 @@ export default class FlintsPanel extends View {
     if (last < 0) return;
     const selected = Math.min(Math.max(this.state.selected + delta, 0), last);
     if (selected === this.state.selected) return;
-    this.state = { ...this.state, selected };
-    cx.notify();
+    this.setState({ selected }, cx);
   }
 
-  open(index, cx) {
-    const item = this.activeItems()[index];
+  solveTargetFor(item, kind) {
+    const resolved =
+      kind === "pr" || kind === "prs" ? "pr"
+        : kind === "issue" || kind === "issues" ? "issue"
+          : this.state.tab === "prs" ? "pr" : "issue";
+    return targetFromItem(item, resolved, this.state.repo);
+  }
+
+  resolveSolveTarget(ref, { requireOpen = true, requireFresh = true } = {}) {
+    let target = null;
+    if (ref && typeof ref === "object") target = makeSolveTarget(ref);
+    else if (typeof ref === "string") target = parseSolveTargetKey(ref);
+    if (!target && !this.isDetail && Number.isInteger(ref) && ref >= 0) {
+      const item = this.activeItems()[ref];
+      if (item) target = this.solveTargetFor(item, this.state.tab === "prs" ? "pr" : "issue");
+    }
+    if (!target && this.isDetail) {
+      const kind = this.isPr ? "pr" : "issue";
+      target = targetFromItem(kind === "pr" ? this.state.pr : this.state.issue, kind, this.state.repo);
+    }
+    if (!target) return { ok: false, error: "Target is no longer available." };
+    if (requireFresh && this.state.stale) return { ok: false, error: STALE_DATA, target };
+    const repo = normalizeRepoInfo(this.state.repo);
+    if (!repo || !repo.owner || !repo.repo) {
+      return { ok: false, error: "Repository information is not loaded yet.", target };
+    }
+    if (
+      target.host !== repo.host ||
+      target.owner.toLowerCase() !== repo.owner.toLowerCase() ||
+      target.repo.toLowerCase() !== repo.repo.toLowerCase()
+    ) {
+      return { ok: false, error: "Repository changed; refresh and try again.", target };
+    }
+    const kind = this.isDetail ? (this.isPr ? "pr" : "issue") : this.state.tab === "prs" ? "pr" : "issue";
+    if (target.kind !== kind) return { ok: false, error: "Target changed; refresh and try again.", target };
+    let item = null;
+    if (this.isDetail) {
+      if (Number(target.number) !== Number(this.number)) {
+        return { ok: false, error: "Target changed; refresh and try again.", target };
+      }
+      item = kind === "pr" ? this.state.pr : this.state.issue;
+      if (!item || Number(item.number) !== target.number) {
+        return { ok: false, error: "Target is no longer available.", target };
+      }
+    } else {
+      item = this.findTargetInItems(
+        target, this.activeItems(), this.state.tab === "prs" ? "prs" : "issues", repo,
+      );
+      if (!item) return { ok: false, error: "Target is no longer available.", target };
+    }
+    if (requireOpen && isClosedItem(item)) return { ok: false, error: "Target is closed.", target };
+    const folder = (repo && repo.root) || this.cwdValue;
+    if (typeof folder !== "string" || !folder.trim()) return { ok: false, error: MISSING_CWD, target };
+    return { ok: true, target, item, repo, folder, kind, number: target.number };
+  }
+
+  open(indexOrTarget, cx) {
+    if (this.opening) return;
+    let index = indexOrTarget;
+    let item = null;
+    if (typeof indexOrTarget === "string") {
+      const target = parseSolveTargetKey(indexOrTarget);
+      if (target) return this.open(target, cx);
+    } else if (indexOrTarget && typeof indexOrTarget === "object") {
+      const resolution = this.resolveSolveTarget(indexOrTarget, {
+        requireOpen: false, requireFresh: false,
+      });
+      if (!resolution.ok) return this.fail(new Error(resolution.error), cx);
+      item = resolution.item;
+      index = this.activeItems().indexOf(item);
+      if (index < 0) item = null;
+    } else {
+      item = this.activeItems()[indexOrTarget];
+    }
     if (!item) return;
-    this.state = { ...this.state, selected: index };
-    cx.notify();
+    this.setState({ selected: index }, cx);
     this.openSelected(item, cx);
   }
 
+  openTarget(target, cx) {
+    return this.open(target, cx);
+  }
+
   async focusRightmost(cx) {
-    for (let step = 0; step < 10; step += 1) {
-      const before = focused()?.pane;
-      try {
-        run("pane.go", { direction: "right" });
-      } catch {
-        return;
+    if (this.focusWalk) return;
+    this.focusWalk = true;
+    try {
+      let previous = focused()?.pane ?? null;
+      for (let step = 0; step < FOCUS_WALK_MAX; step += 1) {
+        if (this.closed) return;
+        try { run("pane.go", { direction: "right" }); } catch { return; }
+        await cx.sleep(FOCUS_WALK_DELAY_MS);
+        const current = focused()?.pane ?? null;
+        if (current === previous) return;
+        previous = current;
       }
-      await cx.sleep(120);
-      if (focused()?.pane === before) return;
+    } finally {
+      this.focusWalk = false;
     }
   }
 
   openSelected(item, cx) {
-    if (!item) return;
+    if (!item || this.opening) return;
     const kind = this.state.tab === "prs" ? "pr" : "issue";
-    cx.spawn(async (spawned) => {
+    const target = this.solveTargetFor(item, kind);
+    if (!target) return this.fail(new Error("Target is no longer available."), cx);
+    this.opening = true;
+    const runOpen = async (spawned) => {
       try {
         await this.focusRightmost(spawned);
+        const check = this.resolveSolveTarget(target, { requireOpen: false, requireFresh: false });
+        if (!check.ok) throw new Error(check.error);
         run("pane.split", {
-          direction: "right",
-          mod: "herdr-flints",
-          props: { view: "detail", kind, number: item.number, cwd: this.cwdValue },
+          direction: "right", mod: "herdr-flints",
+          props: { view: "detail", kind, number: check.number, cwd: this.cwdValue },
         });
         const p = viewProps();
         if (p.overlay) closeOverlay(p.overlay);
       } catch (err) {
         this.fail(err, spawned);
-        spawned.notify();
+      } finally {
+        this.opening = false;
+        notifyCx(spawned);
       }
-    });
-  }
-
-  closePane(cx) {
-    const pane = viewProps().pane;
-    if (!pane) return;
-    try {
-      run("pane.close", { pane });
-    } catch (err) {
+    };
+    try { this.openTask = cx.spawn(runOpen); } catch (err) {
+      this.opening = false;
       this.fail(err, cx);
     }
   }
 
+  closePane(cx) {
+    const p = viewProps();
+    if (p.pane) {
+      try { run("pane.close", { pane: p.pane }); } catch (err) { this.fail(err, cx); }
+      return;
+    }
+    if (p.overlay) {
+      try { closeOverlay(p.overlay); } catch (err) { this.fail(err, cx); }
+    }
+  }
+
   onKey(event, cx) {
-    if (isReloadShortcut(event)) {
-      this.load(cx, { force: true });
-      return;
-    }
+    if (!event) return;
+    if (isReloadShortcut(event)) return this.load(cx, { force: true });
     const key = String(event?.key ?? "").toLowerCase();
-    if (this.isDetail) {
-      if (key === "escape") this.closePane(cx);
+    if (key === "escape") {
+      if (this.state.solveMenuOpen) {
+        this.setState({ solveMenuOpen: false, solveTarget: null }, cx);
+        return;
+      }
+      if (this.isDetail) return this.closePane(cx);
+      const overlay = viewProps().overlay;
+      if (overlay) closeOverlay(overlay);
       return;
     }
+    if (this.isDetail) return;
     if (DOWN_KEYS.has(key)) return this.move(1, cx);
     if (UP_KEYS.has(key)) return this.move(-1, cx);
-    if (key === "enter") return this.openSelected(this.activeItems()[this.state.selected], cx);
-    const overlay = key === "escape" ? viewProps().overlay : null;
-    if (overlay) closeOverlay(overlay);
+    if (key === "enter" && !event?.is_held) this.open(this.state.selected, cx);
   }
 
   openUrl(url, cx) {
-    if (!url) return;
-    cx.spawn(async (spawned) => {
+    let safe;
+    try {
+      let settingsValue = null;
+      try { settingsValue = typeof settings === "function" ? settings() : null; } catch {}
+      safe = parseTrustedUrl(url, trustedHostsFromSettings(settingsValue));
+    } catch (err) {
+      return this.fail(err, cx);
+    }
+    if (cx && typeof cx.open_url === "function") {
+      try { cx.open_url(safe); return; } catch (err) { return this.fail(err, cx); }
+    }
+    const runOpenUrl = async (spawned) => {
       try {
-        await exec("open", [url]);
+        if (window()?.platform === "linux") await exec("xdg-open", [safe]);
+        else await exec("open", ["--", safe]);
       } catch (err) {
         this.fail(err, spawned);
-        spawned.notify();
+      } finally {
+        notifyCx(spawned);
       }
-    });
+    };
+    try { cx.spawn(runOpenUrl); } catch (err) { this.fail(err, cx); }
+  }
+
+  findSolveAgent(agentKey) {
+    const agents = Array.isArray(this.state.solveAgents) ? this.state.solveAgents : [];
+    return agents.find((a) => a && (a.key === agentKey || a.name === agentKey)) || null;
+  }
+
+  loadSolveAgents(cx, { force = false } = {}) {
+    if (this.agentsLoading) return;
+    this.agentsLoading = true;
+    const runAgents = async (spawned) => {
+      let patch;
+      try {
+        const agents = force ? await rescanSolveAgents() : await listSolveAgents();
+        patch = {
+          solveAgents: agents,
+          solveAgentsLoaded: true,
+          solveAgentsError: getSolveAgentsError(),
+        };
+      } catch (err) {
+        patch = {
+          solveAgentsLoaded: true,
+          solveAgentsError: getSolveAgentsError() || errorText(err) || "Could not check installed agents.",
+        };
+      } finally {
+        this.agentsLoading = false;
+      }
+      this.setState(patch);
+      notifyCx(spawned);
+    };
+    try {
+      cx.spawn(runAgents);
+    } catch (err) {
+      this.agentsLoading = false;
+      this.setState({
+        solveAgentsLoaded: true,
+        solveAgentsError: getSolveAgentsError() || errorText(err) || "Could not check installed agents.",
+      });
+    }
+  }
+
+  rescanSolveAgents(cx) {
+    return this.loadSolveAgents(cx, { force: true });
+  }
+
+  refreshSolveAgentsIfNeeded(cx) {
+    if (areSolveAgentsFresh() || this.agentsLoading) return;
+    this.loadSolveAgents(cx, { force: true });
   }
 
   openSolveMenu(cx) {
@@ -410,192 +796,200 @@ export default class FlintsPanel extends View {
     const open = !this.state.solveMenuOpen;
     const cached = getCachedSolveAgents();
     const agents = cached || this.state.solveAgents || [];
-    this.state = {
-      ...this.state,
-      solveMenuOpen: open,
-      solveAgents: agents,
-      solveAgentsLoaded: this.state.solveAgentsLoaded || Boolean(cached),
-      solveError: open ? null : this.state.solveError,
-    };
-    cx.notify();
-    if (!open) return;
-    if (!areSolveAgentsFresh()) {
-      cx.spawn(async (spawned) => {
-        try {
-          const fresh = await listSolveAgents({ force: true });
-          this.state = { ...this.state, solveAgents: fresh, solveAgentsLoaded: true };
-          spawned.notify();
-        } catch (_) {
-          this.state = { ...this.state, solveAgentsLoaded: true };
-          spawned.notify();
-        }
-      });
+    let target = this.state.solveTarget || null;
+    if (open && this.isDetail) {
+      const kind = this.isPr ? "pr" : "issue";
+      const item = kind === "pr" ? this.state.pr : this.state.issue;
+      target = this.detailTarget ?? targetFromItem(item, kind, this.state.repo);
+      target = target ? makeSolveTarget(target) : null;
     }
+    this.setState(
+      {
+        solveMenuOpen: open, solveTarget: open ? target : null, solveAgents: agents,
+        solveAgentsLoaded: this.state.solveAgentsLoaded || Boolean(cached),
+        solveAgentsError: getSolveAgentsError(),
+        solveLastAgentKey: getLastSolveAgentKey() || this.state.solveLastAgentKey || null,
+      },
+      cx,
+    );
+    if (open) this.refreshSolveAgentsIfNeeded(cx);
   }
 
-  toggleListSolveMenu(index, cx) {
+  toggleListSolveMenu(indexOrTarget, cx) {
     if (this.state.solveBusy) return;
-    const items = this.activeItems();
-    const item = items[index];
-    if (!item) return;
-    const open = !(this.state.solveMenuOpen && this.state.solveTarget === index);
+    const resolution = this.resolveSolveTarget(indexOrTarget, { requireOpen: true, requireFresh: false });
+    if (!resolution.ok) return this.solveFailure(resolution.error, cx);
+    const target = resolution.target;
+    const open = !(this.state.solveMenuOpen && sameSolveTarget(this.state.solveTarget, target));
     const cached = getCachedSolveAgents();
     const agents = cached || this.state.solveAgents || [];
-    this.state = {
-      ...this.state,
-      solveMenuOpen: open,
-      solveTarget: open ? index : null,
-      solveAgents: agents,
-      solveAgentsLoaded: this.state.solveAgentsLoaded || Boolean(cached),
-      solveError: open ? null : this.state.solveError,
-      solveNote: open ? null : this.state.solveNote,
-    };
-    cx.notify();
-    if (open && !areSolveAgentsFresh()) {
-      cx.spawn(async (spawned) => {
-        try {
-          const fresh = await listSolveAgents({ force: true });
-          this.state = { ...this.state, solveAgents: fresh, solveAgentsLoaded: true };
-          spawned.notify();
-        } catch (_) {
-          this.state = { ...this.state, solveAgentsLoaded: true };
-          spawned.notify();
-        }
-      });
-    }
+    this.setState(
+      {
+        solveMenuOpen: open, solveTarget: open ? target : null, solveAgents: agents,
+        solveAgentsLoaded: this.state.solveAgentsLoaded || Boolean(cached),
+        solveAgentsError: getSolveAgentsError(),
+        solveLastAgentKey: getLastSolveAgentKey() || this.state.solveLastAgentKey || null,
+      },
+      cx,
+    );
+    if (open) this.refreshSolveAgentsIfNeeded(cx);
   }
 
-  solveListItem(index, agentKey, cx) {
+  solveListItem(indexOrTarget, agentKey, cx) {
     if (this.state.solveBusy) return;
-    const items = this.activeItems();
-    const item = items[index];
-    if (!item) return;
-    const kind = this.state.tab === "prs" ? "pr" : "issue";
-    const selected =
-      (this.state.solveAgents || []).find(
-        (a) => a && (a.key === agentKey || a.name === agentKey),
-      ) || null;
-    const folder = (this.state.repo && this.state.repo.root) || this.cwdValue;
-    const repoInfo = this.state.repo;
-    const repo =
-      repoInfo && repoInfo.owner && repoInfo.repo ? `${repoInfo.owner}/${repoInfo.repo}` : null;
-    this.state = {
-      ...this.state,
-      solveBusy: true,
-      solveMenuOpen: false,
-      solveTarget: null,
-      solveNote: null,
-      solveError: null,
-    };
-    cx.notify();
-    cx.spawn(async (spawned) => {
-      try {
-        const launched = await launchSolve({
-          kind,
-          number: item.number,
-          folder,
-          repo,
-          agent: selected,
-          agentKey,
-          cx: spawned,
-        });
-        if (launched.mode === "pane") {
-          const p = viewProps();
-          if (p.overlay) closeOverlay(p.overlay);
-          return;
-        }
-        this.state = {
-          ...this.state,
-          solveBusy: false,
-          solveError: null,
-          solveNote: "Copied solve command to clipboard — paste it into your agent CLI",
-        };
-        spawned.notify();
-      } catch (err) {
-        this.state = {
-          ...this.state,
-          solveBusy: false,
-          solveError: String(err && err.message ? err.message : err),
-          solveNote: null,
-        };
-        spawned.notify();
-      }
+    const resolution = this.resolveSolveTarget(indexOrTarget, { requireOpen: true, requireFresh: true });
+    if (!resolution.ok) return this.solveFailure(resolution.error, cx);
+    this.beginSolve(cx, resolution, agentKey, "list");
+  }
+
+  finishSolve(outcome = {}) {
+    this.setState({
+      solveBusy: false, solveMenuOpen: false, solveTarget: null,
+      solveResult: outcome.result ?? null,
+      solveNote: outcome.note ?? null, solveWarning: outcome.warning ?? null,
+      solveError: outcome.error ?? null,
     });
+  }
+
+  beginSolve(cx, resolution, agentKey, origin) {
+    if (this.state.solveBusy) return;
+    if (!resolution.folder) return this.solveFailure(MISSING_CWD, cx);
+    const request = {
+      kind: resolution.kind,
+      number: resolution.number,
+      folder: resolution.folder,
+      repo: repoSlug(resolution.repo),
+      agent: this.findSolveAgent(agentKey),
+      agentKey,
+    };
+    this.setState({
+      solveBusy: true, solveMenuOpen: false, solveTarget: null,
+      solveResult: null, solveNote: null, solveError: null, solveWarning: null,
+    });
+    cx.notify();
+    const runSolve = async (spawned) => {
+      const outcome = { result: null, note: null, warning: null, error: null };
+      try {
+        const check = this.resolveSolveTarget(resolution.target, {
+          requireOpen: origin !== "detail", requireFresh: true,
+        });
+        if (!check.ok) throw new Error(check.error);
+        const launched = await launchSolve({
+          ...request, number: check.number, folder: check.folder,
+          repo: repoSlug(check.repo), cx: spawned,
+        });
+        if (!launched || typeof launched !== "object") throw new Error("Invalid launch result.");
+        const classified = classifySolveResult(launched);
+        const ok =
+          launched.ok === true || (launched.ok !== false && classified === SOLVE_STATUS.STARTED);
+        const result = {
+          ok,
+          status: typeof launched.status === "string" && launched.status ? launched.status : classified,
+          message: typeof launched.message === "string" ? launched.message : "",
+          degraded: launched.degraded === true,
+          cause: launched.cause ?? null,
+          terminalId: launched.terminalId ?? launched.terminal ?? null,
+        };
+        const chosenKey = launched.agentKey || request.agent?.key || agentKey || null;
+        if (chosenKey) rememberSolveAgent(chosenKey);
+        const lastKey = getLastSolveAgentKey();
+        if (lastKey) this.setState({ solveLastAgentKey: lastKey });
+        outcome.result = result;
+        const fallback =
+          result.degraded || classified === SOLVE_STATUS.CLIPBOARD_FALLBACK || launched.mode === "clipboard";
+        if (fallback) {
+          outcome.note = result.message || "Copied solve command to clipboard — paste it into your agent CLI";
+          if (!result.message) result.message = outcome.note;
+        } else if (result.ok && classified === SOLVE_STATUS.STARTED) {
+          outcome.note = result.message || `Sent to ${launched.agent || "agent"} in a new panel`;
+          try {
+            const p = viewProps();
+            if (p.overlay) closeOverlay(p.overlay);
+          } catch (err) {
+            outcome.warning = errorText(err);
+          }
+        } else {
+          const message =
+            result.message || (typeof launched.error === "string" ? launched.error : "") || "Solve launch failed.";
+          outcome.result = { ...result, ok: false, message };
+          outcome.error = message;
+          outcome.note = null;
+        }
+      } catch (err) {
+        const message = errorText(err);
+        outcome.result = {
+          ok: false,
+          status: SOLVE_STATUS.ERROR,
+          message,
+          degraded: false,
+          cause: null,
+          terminalId: null,
+        };
+        outcome.error = message;
+        outcome.note = null;
+      } finally {
+        this.finishSolve(outcome);
+        notifyCx(spawned);
+      }
+    };
+    try { this.solveTask = cx.spawn(runSolve); } catch (err) {
+      this.finishSolve({ result: null, note: null, warning: null, error: errorText(err) });
+      notifyCx(cx);
+    }
   }
 
   solve(agentKey, cx) {
-    if (this.state.solveBusy || !this.isDetail || !this.number || !this.cwdValue) return;
+    if (this.state.solveBusy) return;
+    if (!this.isDetail || this.number === null || this.number === undefined) {
+      return this.solveFailure("This pane has no issue or PR target.", cx);
+    }
+    if (!this.cwdValue) return this.solveFailure(MISSING_CWD, cx);
     const kind = this.isPr ? "pr" : "issue";
-    const repoInfo = this.state.repo;
-    const repo =
-      repoInfo && repoInfo.owner && repoInfo.repo
-        ? `${repoInfo.owner}/${repoInfo.repo}`
-        : null;
-    const selected =
-      (this.state.solveAgents || []).find(
-        (a) => a && (a.key === agentKey || a.name === agentKey),
-      ) || null;
-    this.state = {
-      ...this.state,
-      solveBusy: true,
-      solveMenuOpen: false,
-      solveNote: null,
-      solveError: null,
-    };
-    cx.notify();
-    cx.spawn(async (spawned) => {
-      try {
-        const launched = await launchSolve({
-          kind,
-          number: this.number,
-          folder: (this.state.repo && this.state.repo.root) || this.cwdValue,
-          agent: selected,
-          agentKey,
-          repo,
-          cx: spawned,
-        });
-        this.state = {
-          ...this.state,
-          solveBusy: false,
-          solveNote:
-            launched.mode === "pane"
-              ? `Sent to ${launched.agent} in a new panel`
-              : "Copied solve command to clipboard — paste it into your agent CLI",
-          solveError: null,
-        };
-        spawned.notify();
-      } catch (err) {
-        this.state = {
-          ...this.state,
-          solveBusy: false,
-          solveNote: null,
-          solveError: String(err && err.message ? err.message : err),
-        };
-        spawned.notify();
-      }
-    });
+    const item = kind === "pr" ? this.state.pr : this.state.issue;
+    const baseTarget = this.detailTarget ?? targetFromItem(item, kind, this.state.repo);
+    const ref = baseTarget ? makeSolveTarget(baseTarget) : null;
+    const resolution = this.resolveSolveTarget(ref, { requireOpen: false, requireFresh: true });
+    if (!resolution.ok) return this.solveFailure(resolution.error, cx);
+    this.beginSolve(cx, resolution, agentKey, "detail");
   }
 
   actions(t) {
-    return createActions(this, t);
+    const actions = createActions(this, t);
+    return {
+      ...actions,
+      rescanSolveAgents: (cx) => this.rescanSolveAgents(cx),
+    };
   }
 
   shell(id) {
+    const t = theme();
     return v_flex()
       .id(id)
       .track_focus(this.handle)
       .size_full()
-      .bg(theme().popover)
+      .bg(t.popover)
+      .border_1()
+      .border_color(t.popover)
+      .focus((s) => s.border_color(t.accent))
       .text_size(12.5)
       .on_key_down((event, cx) => this.onKey(event, cx));
   }
 
   render(_cx) {
     const t = theme();
-    const frame = { theme: t, state: this.state, actions: this.actions(t), mode: viewProps().mode };
+    const state = this.state;
+    const frame = { theme: t, state, actions: this.actions(t), mode: viewProps().mode };
     if (this.isDetail) {
       const detail = this.isPrKind ? renderPrDetail(frame) : renderDetail(frame);
-      return this.shell("flints-detail").children(detail);
+      const children = [];
+      if (state.error && (state.issue || state.pr)) {
+        children.push(
+          div().px(12).py(6).bg(t.hover).text_size(11).text_color(t.blocked)
+            .child(state.stale ? `Stale data: ${state.error}` : state.error),
+        );
+      }
+      children.push(...(Array.isArray(detail) ? detail : [detail]));
+      return this.shell("flints-detail-shell").children(children);
     }
     return this.shell("flints").p(14).gap(10).children(renderList(frame));
   }

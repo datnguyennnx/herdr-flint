@@ -2,6 +2,8 @@ use crate::git;
 use crate::json;
 use std::path::Path;
 
+const DEFAULT_GITHUB_HOSTS: &str = "github.com";
+
 pub struct Repo {
     pub root: String,
     pub owner: String,
@@ -43,66 +45,220 @@ impl From<crate::gh::GhError> for Failure {
 pub struct RemoteError;
 
 pub fn resolve(cwd: &Path) -> Result<Repo, Failure> {
-    let root = git::line(cwd, &["rev-parse", "--show-toplevel"]).ok_or_else(|| {
-        Failure::new(
-            "not_git_repo",
-            format!("`{}` is not inside a git repository", cwd.display()),
-        )
-    })?;
-    let remote = git::remote_url(Path::new(&root)).ok_or_else(|| {
-        Failure::new("no_remote", format!("`{root}` has no git remote to read"))
-    })?;
-    let (owner, name) = parse_remote(&remote)
-        .map_err(|_| Failure::new("not_github", format!("`{remote}` is not a github.com remote")))?;
-    Ok(Repo { root, owner, name })
+    let root = match git::line_result(cwd, &["rev-parse", "--show-toplevel"]) {
+        Ok(Some(root)) => root,
+        Ok(None) => {
+            return Err(Failure::new(
+                "not_git_repo",
+                format!("`{}` is not inside a git repository", cwd.display()),
+            ))
+        }
+        Err(error) => return Err(git_failure(error)),
+    };
+    let root_path = Path::new(&root);
+    let mut urls = remote_urls(root_path);
+    if urls.is_empty() {
+        if let Some(url) = git::remote_url(root_path) {
+            urls.push(url);
+        }
+    }
+    let mut first_remote = None;
+    for url in urls {
+        if let Ok((owner, name)) = parse_remote(&url) {
+            return Ok(Repo { root, owner, name });
+        }
+        if first_remote.is_none() {
+            first_remote = Some(url);
+        }
+    }
+    let remote = first_remote
+        .ok_or_else(|| Failure::new("no_remote", format!("`{root}` has no git remote to read")))?;
+    Err(Failure::new(
+        "not_github",
+        format!("`{remote}` is not a github.com remote"),
+    ))
+}
+
+fn git_failure(error: git::LineError) -> Failure {
+    match error {
+        git::LineError::Missing => Failure::new("git_missing", "`git` was not found; install git"),
+        git::LineError::Timeout(ms) => {
+            Failure::new("git_failed", format!("git timed out after {ms}ms"))
+        }
+        git::LineError::Io(message) => Failure::new("git_failed", message),
+    }
+}
+
+fn remote_urls(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = git::line(root, &["remote"])
+        .map(|listing| {
+            listing
+                .lines()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(index) = names.iter().position(|name| name == "origin") {
+        let origin = names.remove(index);
+        names.insert(0, origin);
+    }
+    let mut urls = Vec::new();
+    for name in names {
+        if let Some(url) = git::line(root, &["remote", "get-url", &name]) {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+    }
+    urls
 }
 
 pub fn parse_remote(remote: &str) -> Result<(String, String), RemoteError> {
+    parse_remote_with(remote, false)
+}
+
+// HTTPS-only variant retained for callers and tests.
+#[allow(dead_code)]
+pub fn parse_remote_https(remote: &str) -> Result<(String, String), RemoteError> {
+    parse_remote_with(remote, true)
+}
+
+fn parse_remote_with(remote: &str, require_https: bool) -> Result<(String, String), RemoteError> {
+    let hosts = trusted_hosts();
+    parse_remote_with_hosts(remote, require_https, &hosts)
+}
+
+fn parse_remote_with_hosts(
+    remote: &str,
+    require_https: bool,
+    hosts: &[String],
+) -> Result<(String, String), RemoteError> {
     let remote = remote.trim();
     let path = match scheme_rest(remote) {
-        Some(rest) => host_path(rest).ok_or(RemoteError)?,
-        None => scp_path(remote).ok_or(RemoteError)?,
+        Some((scheme, rest)) => {
+            if require_https && scheme != Scheme::Https {
+                return Err(RemoteError);
+            }
+            host_path(rest, hosts).ok_or(RemoteError)?
+        }
+        None if require_https => return Err(RemoteError),
+        None => scp_path(remote, hosts).ok_or(RemoteError)?,
     };
     split_slug(path).ok_or(RemoteError)
 }
 
-fn scheme_rest(remote: &str) -> Option<&str> {
-    ["https://", "http://", "ssh://"]
-        .iter()
-        .find_map(|scheme| remote.strip_prefix(scheme))
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Scheme {
+    Https,
+    Http,
+    Ssh,
 }
 
-fn host_path(rest: &str) -> Option<&str> {
+fn scheme_rest(remote: &str) -> Option<(Scheme, &str)> {
+    let schemes = [
+        ("https://", Scheme::Https),
+        ("http://", Scheme::Http),
+        ("ssh://", Scheme::Ssh),
+    ];
+    for (prefix, scheme) in schemes {
+        if remote.len() >= prefix.len()
+            && remote.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+        {
+            return Some((scheme, &remote[prefix.len()..]));
+        }
+    }
+    None
+}
+
+fn host_path<'a>(rest: &'a str, hosts: &[String]) -> Option<&'a str> {
     let rest = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
     let (host_port, path) = rest.split_once('/')?;
-    let host = host_port.split_once(':').map_or(host_port, |(host, _)| host);
-    if !host.eq_ignore_ascii_case("github.com") {
+    let host = host_port
+        .split_once(':')
+        .map_or(host_port, |(host, _)| host);
+    if !is_trusted_host(host, hosts) {
         return None;
     }
     Some(path)
 }
 
-fn scp_path(remote: &str) -> Option<&str> {
+fn scp_path<'a>(remote: &'a str, hosts: &[String]) -> Option<&'a str> {
     let (user, rest) = remote.split_once('@')?;
     if user.is_empty() {
         return None;
     }
     let (host, path) = rest.split_once(':')?;
-    if !host.eq_ignore_ascii_case("github.com") {
+    if !is_trusted_host(host, hosts) {
         return None;
     }
     Some(path)
 }
 
+fn trusted_hosts() -> Vec<String> {
+    let raw = std::env::var("HERDR_FLINTS_GITHUB_HOSTS").unwrap_or_default();
+    let hosts = parse_hosts(&raw);
+    if hosts.is_empty() {
+        parse_hosts(DEFAULT_GITHUB_HOSTS)
+    } else {
+        hosts
+    }
+}
+
+fn parse_hosts(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|host| host.trim().trim_end_matches('/').to_ascii_lowercase())
+        .filter(|host| !host.is_empty())
+        .collect()
+}
+
+fn is_trusted_host(host: &str, hosts: &[String]) -> bool {
+    let host = host.trim_end_matches('.');
+    hosts
+        .iter()
+        .any(|trusted| host.eq_ignore_ascii_case(trusted))
+}
+
 fn split_slug(path: &str) -> Option<(String, String)> {
     let path = path.trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
+    let bytes = path.as_bytes();
+    let path = if bytes.len() >= 4
+        && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".git")
+        && path.is_char_boundary(bytes.len() - 4)
+    {
+        &path[..bytes.len() - 4]
+    } else {
+        path
+    };
     let path = path.trim_end_matches('/');
     let (owner, repo) = path.split_once('/')?;
-    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+    if !valid_owner(owner) || !valid_repo(repo) {
         return None;
     }
-    Some((owner.to_string(), repo.to_string()))
+    Some((owner.to_ascii_lowercase(), repo.to_ascii_lowercase()))
+}
+
+fn valid_owner(owner: &str) -> bool {
+    !owner.is_empty()
+        && owner.len() <= 100
+        && owner
+            .as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+}
+
+fn valid_repo(repo: &str) -> bool {
+    !repo.is_empty()
+        && repo.len() <= 100
+        && repo != "."
+        && repo != ".."
+        && repo
+            .as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 #[cfg(test)]
@@ -117,6 +273,7 @@ pub(crate) fn sample() -> Repo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn parses_https_remotes() {
@@ -167,5 +324,131 @@ mod tests {
         assert!(parse_remote("git@bitbucket.org:ada/herdr.git").is_err());
         assert!(parse_remote("/srv/git/herdr.git").is_err());
         assert!(parse_remote("https://github.com/ada").is_err());
+    }
+
+    #[test]
+    fn owner_and_repo_are_case_insensitive_and_normalized() {
+        assert_eq!(
+            parse_remote("https://github.com/Ada/Herdr.GIT").ok(),
+            Some(("ada".to_string(), "herdr".to_string()))
+        );
+        assert_eq!(
+            parse_remote("HTTPS://GITHUB.COM/ADA/HERDR").ok(),
+            Some(("ada".to_string(), "herdr".to_string()))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_slug_charset() {
+        for remote in [
+            "https://github.com/ada/her dr",
+            "https://github.com/ada/her$dr",
+            "https://github.com/-ada/herdr",
+            "https://github.com/ada/..",
+            "https://github.com/ada/herdr/extra",
+            "https://github.com/ada/herdr?x=1",
+            "https://github.com/ada/hérdr",
+        ] {
+            assert!(
+                parse_remote(remote).is_err(),
+                "expected error for {remote:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn https_only_parser_rejects_other_schemes() {
+        assert_eq!(
+            parse_remote_https("https://github.com/ada/herdr").ok(),
+            Some(("ada".to_string(), "herdr".to_string()))
+        );
+        for remote in [
+            "http://github.com/ada/herdr",
+            "ssh://git@github.com/ada/herdr.git",
+            "git@github.com:ada/herdr.git",
+            "git://github.com/ada/herdr.git",
+        ] {
+            assert!(parse_remote_https(remote).is_err(), "{remote}");
+        }
+    }
+
+    #[test]
+    fn trusted_hosts_can_be_configured() {
+        let hosts = parse_hosts("github.com, GHE.Example.com/");
+        assert_eq!(hosts, ["github.com", "ghe.example.com"]);
+        assert!(parse_hosts(" , ").is_empty());
+        let github_only = parse_hosts("github.com");
+        assert_eq!(
+            parse_remote_with_hosts("https://ghe.example.com/Ada/Herdr", false, &hosts).ok(),
+            Some(("ada".to_string(), "herdr".to_string()))
+        );
+        assert!(
+            parse_remote_with_hosts("https://ghe.example.com/Ada/Herdr", false, &github_only)
+                .is_err()
+        );
+        assert!(parse_remote_with_hosts("https://gitlab.com/ada/herdr", false, &hosts).is_err());
+    }
+
+    #[test]
+    fn maps_missing_git_to_a_distinct_failure() {
+        let failure = git_failure(git::LineError::Missing);
+        assert_eq!(failure.kind, "git_missing");
+        assert_ne!(failure.kind, "not_git_repo");
+        let failure = git_failure(git::LineError::Timeout(50));
+        assert_eq!(failure.kind, "git_failed");
+        assert!(failure.message.contains("50ms"));
+    }
+
+    struct TempRepo(PathBuf);
+
+    impl TempRepo {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "herdr-flints-repo-test-{}-{name}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            run_git(&dir, &["init", "--quiet"]);
+            Self(dir)
+        }
+
+        fn remote(&self, name: &str, url: &str) {
+            run_git(&self.0, &["remote", "add", name, url]);
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn resolve_finds_a_github_remote_among_multiple() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let repo = TempRepo::new("multi");
+        repo.remote("origin", "https://gitlab.com/ada/herdr.git");
+        repo.remote("upstream", "https://github.com/Ada/Herdr.git");
+        let resolved = resolve(&repo.0).unwrap();
+        assert_eq!(resolved.owner, "ada");
+        assert_eq!(resolved.name, "herdr");
+        assert_eq!(resolved.slug(), "ada/herdr");
     }
 }

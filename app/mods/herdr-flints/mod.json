@@ -1,6 +1,7 @@
 {
   "name": "herdr-flints",
   "place": "none",
+  "focusable": true,
   "title": "Flints",
   "description": "Preview GitHub issues/PRs with related refs, spot solver reports, and launch CLI agents to solve them.",
   "overlay": {
