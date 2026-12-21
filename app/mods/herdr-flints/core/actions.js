@@ -60,11 +60,28 @@ export function parseTrustedUrl(raw, extraHosts = []) {
 }
 
 export function createActions(widget) {
+  const setSearchQuery = (query, cx) => {
+    const text = typeof query === "string" ? query : query == null ? "" : String(query);
+    if (typeof widget.setSearchQuery === "function") return widget.setSearchQuery(text, cx);
+    if (typeof widget.setState === "function") widget.setState({ query: text }, cx);
+  };
   return {
     switchTab: (tab, cx) => widget.switchTab(tab, cx),
     setPrTab: (tab, cx) => widget.setPrTab(tab, cx),
     refresh: (cx) => widget.load(cx, { force: true }),
     open: (index, cx) => widget.open(index, cx),
+    clearSearch: (cx) => widget.clearSearch(cx),
+    submitSearch: (query, cx) => widget.submitSearch(query, cx),
+    setSearchQuery,
+    setQuery: setSearchQuery,
+    setSearchFocused: (focused, cx) => {
+      if (typeof widget.setSearchFocused === "function") {
+        return widget.setSearchFocused(focused, cx);
+      }
+      if (typeof widget.setState === "function") {
+        widget.setState({ searchFocused: Boolean(focused) }, cx);
+      }
+    },
     openAuthor: (login, cx) => {
       if (!isValidGithubLogin(login)) {
         if (typeof widget.fail === "function") widget.fail(new Error("Invalid GitHub login."), cx);

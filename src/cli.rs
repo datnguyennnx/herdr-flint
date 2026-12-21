@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "\
 flints <command> [--json]
-  issue list [--limit N] [--json] [--cwd PATH]
+  issue list [--limit N] [--search TEXT] [--json] [--cwd PATH]
   issue show <REF> [--json] [--cwd PATH]
   issue timeline <REF> [--json] [--cwd PATH]
   issue comment <REF> --body-file PATH [--apply] [--json] [--cwd PATH]
   issue close <REF> --reason completed|not_planned [--comment-file PATH] [--apply] [--json] [--cwd PATH]
-  pr list [--limit N] [--json] [--cwd PATH]
+  pr list [--limit N] [--search TEXT] [--json] [--cwd PATH]
   pr show <REF> [--json] [--cwd PATH]
   pr threads <REF> [--unresolved] [--outdated] [--json] [--cwd PATH]
   pr diff <REF> [--file PATH] [--format patch|json] [--json] [--cwd PATH]
@@ -60,7 +60,12 @@ fn run_issue(args: &[String], cwd: &Path, gh: &str) -> i32 {
     match subcommand.as_str() {
         "list" => match parse_list_args(args[1..].iter().cloned(), "issue list", cwd) {
             Ok(parsed) => emit_value(
-                features::issue::list::run(&parsed.repo_dir, gh, parsed.limit),
+                features::issue::list::run(
+                    &parsed.repo_dir,
+                    gh,
+                    parsed.limit,
+                    parsed.search.as_deref(),
+                ),
                 parsed.json,
                 features::issue::list::render_md,
             ),
@@ -144,7 +149,12 @@ fn run_pr(args: &[String], cwd: &Path, gh: &str) -> i32 {
     match subcommand.as_str() {
         "list" => match parse_list_args(args[1..].iter().cloned(), "pr list", cwd) {
             Ok(parsed) => emit_value(
-                features::pr::list::run(&parsed.repo_dir, gh, parsed.limit),
+                features::pr::list::run(
+                    &parsed.repo_dir,
+                    gh,
+                    parsed.limit,
+                    parsed.search.as_deref(),
+                ),
                 parsed.json,
                 features::pr::list::render_md,
             ),
@@ -372,6 +382,7 @@ struct ListArgs {
     repo_dir: PathBuf,
     limit: usize,
     json: bool,
+    search: Option<String>,
 }
 
 fn parse_list_args(
@@ -382,6 +393,7 @@ fn parse_list_args(
     let mut cwd: Option<PathBuf> = None;
     let mut limit: Option<usize> = None;
     let mut json = false;
+    let mut search: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
@@ -394,6 +406,11 @@ fn parse_list_args(
                 let value = parse_limit_for(command, &raw)?;
                 set_once(&mut limit, value, command, "--limit")?;
             }
+            "--search" => {
+                let raw = next_value(&mut args, command, "--search")?;
+                let value = parse_search_for(command, &raw)?;
+                set_once(&mut search, value, command, "--search")?;
+            }
             other => return Err(format!("{command}: unexpected argument `{other}`")),
         }
     }
@@ -401,7 +418,22 @@ fn parse_list_args(
         repo_dir: cwd.unwrap_or_else(|| base.to_path_buf()),
         limit: limit.unwrap_or(30),
         json,
+        search,
     })
+}
+
+fn parse_search_for(command: &str, raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    let invalid = value.is_empty()
+        || value.starts_with('-')
+        || value.chars().any(char::is_control)
+        || value.chars().count() > 256;
+    if invalid {
+        return Err(format!(
+            "{command}: --search wants text up to 256 characters without control characters or a leading `-`"
+        ));
+    }
+    Ok(value.to_string())
 }
 
 fn parse_limit_for(command: &str, raw: &str) -> Result<usize, String> {
@@ -996,6 +1028,17 @@ mod tests {
     }
 
     #[test]
+    fn usage_mentions_search_for_issue_and_pr_list() {
+        for prefix in ["issue list", "pr list"] {
+            let line = USAGE
+                .lines()
+                .find(|line| line.trim_start().starts_with(prefix))
+                .unwrap_or("");
+            assert!(line.contains("--search"), "{prefix}: `{line}`");
+        }
+    }
+
+    #[test]
     fn list_args_validate_limit_and_reject_junk() {
         let base = Path::new("/tmp/herdr-flints");
         let parse = |raw: &[&str], command: &str| {
@@ -1032,6 +1075,72 @@ mod tests {
         assert_eq!(run_args(&["pr", "list", "--cwd", "/a", "--cwd", "/b"]), 2);
         let message = parse(&["--limit", "0"], "issue list").err().unwrap();
         assert!(message.contains("between 1 and 100"), "{message}");
+    }
+
+    #[test]
+    fn list_args_parse_search_and_trim() {
+        let base = Path::new("/tmp/herdr-flints");
+        let parse = |raw: &[&str], command: &str| {
+            parse_list_args(raw.iter().map(|arg| arg.to_string()), command, base)
+        };
+        assert!(parse(&[], "issue list").unwrap().search.is_none());
+        assert!(parse(&[], "pr list").unwrap().search.is_none());
+        let issue = parse(&["--search", "  bug  "], "issue list").unwrap();
+        assert_eq!(issue.search.as_deref(), Some("bug"));
+        let pr = parse(&["--limit", "5", "--search", "fix crash"], "pr list").unwrap();
+        assert_eq!(pr.search.as_deref(), Some("fix crash"));
+        assert_eq!(pr.limit, 5);
+        let longest = "a".repeat(256);
+        let maxed = parse(&["--search", longest.as_str()], "issue list").unwrap();
+        assert_eq!(maxed.search.as_deref(), Some(longest.as_str()));
+        assert_ne!(run_args(&["issue", "list", "--search", "bug"]), 2);
+        assert_ne!(run_args(&["pr", "list", "--search", "bug"]), 2);
+    }
+
+    #[test]
+    fn list_args_reject_bad_search() {
+        let base = Path::new("/tmp/herdr-flints");
+        let parse = |raw: &[&str], command: &str| {
+            parse_list_args(raw.iter().map(|arg| arg.to_string()), command, base)
+        };
+        let bad: &[&[&str]] = &[
+            &["--search", ""],
+            &["--search", "   "],
+            &["--search", "bug\nfix"],
+            &["--search", "bug\rfix"],
+            &["--search", "bug\u{0}fix"],
+            &["--search", "-bug"],
+            &["--search", "--json"],
+            &["--search"],
+            &["--search", "bug", "--search", "fix"],
+        ];
+        for raw in bad {
+            assert!(parse(raw, "issue list").is_err(), "{raw:?}");
+            assert!(parse(raw, "pr list").is_err(), "{raw:?}");
+        }
+        let too_long = "a".repeat(257);
+        assert!(parse(&["--search", too_long.as_str()], "issue list").is_err());
+        assert!(parse(&["--search", too_long.as_str()], "pr list").is_err());
+        assert_eq!(run_args(&["issue", "list", "--search", ""]), 2);
+        assert_eq!(run_args(&["issue", "list", "--search", "   "]), 2);
+        assert_eq!(run_args(&["issue", "list", "--search"]), 2);
+        assert_eq!(run_args(&["issue", "list", "--search", "-bug"]), 2);
+        assert_eq!(run_args(&["issue", "list", "--search", "bug\nfix"]), 2);
+        assert_eq!(
+            run_args(&["issue", "list", "--search", too_long.as_str()]),
+            2
+        );
+        assert_eq!(
+            run_args(&["issue", "list", "--search", "bug", "--search", "fix"]),
+            2
+        );
+        assert_eq!(run_args(&["pr", "list", "--search", ""]), 2);
+        assert_eq!(run_args(&["pr", "list", "--search", "   "]), 2);
+        assert_eq!(run_args(&["pr", "list", "--search"]), 2);
+        assert_eq!(
+            run_args(&["pr", "list", "--search", "bad\u{0}query"]),
+            2
+        );
     }
 
     #[test]

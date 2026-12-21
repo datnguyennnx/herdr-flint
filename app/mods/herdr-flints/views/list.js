@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Input } from "gpui-base";
 import { issueMeta, issueTitle, prMeta, prTitle } from "../lib/format.js";
 import { tokens } from "../lib/theme.js";
 import {
@@ -7,6 +7,7 @@ import {
   segment, stateMessage,
 } from "../lib/ui.js";
 import { icon } from "../lib/github-ui.js";
+import { filterItems } from "../lib/search.js";
 import { sameSolveTarget, targetFromItem } from "../core/state.js";
 import { agentMenu, anchoredMenu, solveStatus } from "../features/solve/ui.js";
 
@@ -16,6 +17,13 @@ function asObject(value) {
 
 function text(value, fallback = "") {
   return typeof value === "string" ? value : value == null ? fallback : String(value);
+}
+
+function queryOf(state) {
+  const raw = state && typeof state === "object"
+    ? (state.query ?? state.searchQuery ?? "")
+    : "";
+  return text(raw).trim();
 }
 
 function safeItem(item) {
@@ -78,7 +86,51 @@ function tabButton(c, actions, tab, label, active) {
     .child(caption.child(label));
 }
 
-function header(c, state, actions, tab) {
+function searchRegion(c, state, actions, searchInput, query) {
+  const focused = Boolean(state.searchFocused);
+  let region = h_flex()
+    .id("flints-search")
+    .role("search")
+    .w_full()
+    .min_w(0)
+    .items_center()
+    .gap(SPACE.sm)
+    .px(SPACE.sm)
+    .h(CONTROL.md)
+    .rounded(RADIUS.sm)
+    .border_1()
+    .border_color(focused ? c.accent : c.borderMuted)
+    .bg(focused ? c.raised : c.inset);
+  if (searchInput) {
+    region = region.child(
+      div()
+        .flex_1()
+        .min_w(0)
+        .child(
+          Input.new(searchInput)
+            .id("flints-search-input")
+            .accessibility_label("Search issues and pull requests")
+            .w_full(),
+        ),
+    );
+  }
+  if (query) {
+    region = region.child(
+      button(c, {
+        id: "flints-search-clear",
+        text: "Clear",
+        ariaLabel: "Clear search",
+        height: CONTROL.sm,
+        px: SPACE.md,
+      }).on_click((_event, cx) => {
+        if (actions && typeof actions.clearSearch === "function") actions.clearSearch(cx);
+      }),
+    );
+  }
+  return region;
+}
+
+function header(c, state, actions, tab, searchInput, query) {
   const repo = asObject(state.repo);
   const owner = text(repo.owner);
   const name = text(repo.repo || repo.name);
@@ -94,6 +146,7 @@ function header(c, state, actions, tab) {
         .truncate()
         .child(repoLabel),
     )
+    .child(searchRegion(c, state, actions, searchInput, query))
     .child(
       segmented(c).children([
         tabButton(c, actions, "issues", "Issue", tab === "issues"),
@@ -261,15 +314,17 @@ function retry(c, actions) {
   }).on_click((_event, cx) => actions.refresh(cx));
 }
 
-export function renderList({ theme: t, state, actions }) {
+export function renderList({ theme: t, state, actions, searchInput }) {
   const c = tokens(t);
   const tab = state.tab === "prs" ? "prs" : "issues";
   const isPr = tab === "prs";
+  const query = queryOf(state);
   const source = isPr ? state.prItems : state.items;
-  const items = Array.isArray(source) ? source : [];
+  const allItems = Array.isArray(source) ? source : [];
+  const items = filterItems(allItems, query);
   const error = isPr ? state.prError : state.error;
   const loading = isPr ? state.prLoading : state.loading;
-  const nodes = [header(c, state, actions, tab), hDivider(c)];
+  const nodes = [header(c, state, actions, tab, searchInput, query), hDivider(c)];
   const status = solveStatus(t, state, { actions });
   if (status) nodes.push(status);
   const hasItems = items.length > 0;
@@ -284,7 +339,10 @@ export function renderList({ theme: t, state, actions }) {
   } else if (loading) {
     nodes.push(stateMessage(c, isPr ? "Loading pull requests…" : "Loading issues…"));
   } else if (!hasItems) {
-    nodes.push(stateMessage(c, isPr ? "No open pull requests." : "No open issues."));
+    const message = query
+      ? isPr ? `No pull requests match “${query}”.` : `No issues match “${query}”.`
+      : isPr ? "No open pull requests." : "No open issues.";
+    nodes.push(stateMessage(c, message));
   }
   return nodes;
 }

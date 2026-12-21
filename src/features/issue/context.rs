@@ -121,18 +121,21 @@ fn fetch(
 ) -> Result<(Value, Value, Value, Vec<String>), Failure> {
     let gh_path = Path::new(gh);
     let issue_args = view_args(slug, number, issue_fields);
-    let issue_raw = gh::object(gh_path, &issue_args).map_err(Failure::from)?;
-    let issue = parse_value("issue", &issue_raw)?;
     let comments_path = comments_endpoint(slug, number);
     let timeline_path = timeline_endpoint(slug, number);
-    let (comments_raw, timeline_raw) = std::thread::scope(|scope| {
+    let (issue_result, comments_raw, timeline_raw) = std::thread::scope(|scope| {
+        let issue = scope.spawn(|| {
+            let raw = gh::object(gh_path, &issue_args).map_err(Failure::from)?;
+            parse_value("issue", &raw)
+        });
         let comments = scope.spawn(|| gh::api_pages(gh_path, &comments_path));
         let timeline = scope.spawn(|| gh::api_pages(gh_path, &timeline_path));
-        (
-            join(comments).and_then(|result| result.map_err(Failure::from)),
-            join(timeline).and_then(|result| result.map_err(Failure::from)),
-        )
+        let issue_result = join(issue).and_then(|result| result);
+        let comments_raw = join(comments).and_then(|result| result.map_err(Failure::from));
+        let timeline_raw = join(timeline).and_then(|result| result.map_err(Failure::from));
+        (issue_result, comments_raw, timeline_raw)
     });
+    let issue = issue_result?;
     let mut warnings = Vec::new();
     let comments = optional_array(comments_raw, "comments", &mut warnings);
     let timeline = optional_array(timeline_raw, "timeline", &mut warnings);
@@ -701,6 +704,57 @@ mod tests {
         let counts = value.get("referenceCounts").unwrap();
         assert_eq!(counts.get_u64("total"), Some(0));
         assert_eq!(counts.get_bool("truncated"), Some(false));
+    }
+
+    #[test]
+    fn show_fetches_issue_comments_and_timeline_concurrently() {
+        let script = format!(
+            r#"#!/bin/sh
+dir="$0.barrier"
+mkdir -p "$dir"
+if [ -f "$dir/sequential" ]; then exit 1; fi
+case "$*" in
+  *comments*) tag=comments; body='{COMMENTS_JSON}' ;;
+  *timeline*) tag=timeline; body='{TIMELINE_JSON}' ;;
+  *--json*) tag=view; body='{ISSUE_JSON}' ;;
+  *) exit 1 ;;
+esac
+: > "$dir/$tag.arrived"
+i=0
+while [ ! -f "$dir/view.arrived" ] || [ ! -f "$dir/comments.arrived" ] || [ ! -f "$dir/timeline.arrived" ]; do
+  i=$((i+1))
+  if [ "$i" -ge 40 ]; then
+    : > "$dir/sequential"
+    exit 1
+  fi
+  sleep 0.05
+done
+printf '%s' "$body"
+"#
+        );
+        let gh = FakeGh::new("issue-concurrent", &script);
+        let barrier = gh.path.with_extension("barrier");
+        let repo = repo::sample();
+        let value = show_for(&repo, gh.path.to_str().unwrap(), 7).unwrap();
+        assert!(!barrier.join("sequential").exists(), "issue requests did not overlap");
+        for tag in ["view", "comments", "timeline"] {
+            assert!(barrier.join(format!("{tag}.arrived")).exists(), "{tag} never started");
+        }
+        assert_eq!(value.get_str("schemaVersion"), Some("flints.issue/v1"));
+        assert_eq!(value.get_str("kind"), Some("issue"));
+        let subject = value.get("subject").unwrap();
+        assert_eq!(subject.get_str("repo"), Some("ada/herdr"));
+        assert_eq!(subject.get_u64("number"), Some(7));
+        assert_eq!(subject.get_str("title"), Some("Fix"));
+        assert_eq!(subject.get_str("state"), Some("OPEN"));
+        let conversation = value.get("conversation").unwrap();
+        assert_eq!(conversation.get("comments").and_then(Value::as_arr).map(|a| a.len()), Some(1));
+        assert_eq!(conversation.get("timeline").and_then(Value::as_arr).map(|a| a.len()), Some(1));
+        assert!(value.get("warnings").and_then(Value::as_arr).unwrap().is_empty());
+        assert_eq!(
+            value.get("referenceCounts").and_then(|c| c.get_u64("total")),
+            Some(0)
+        );
     }
 
     #[test]

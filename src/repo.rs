@@ -90,26 +90,35 @@ fn git_failure(error: git::LineError) -> Failure {
 }
 
 fn remote_urls(root: &Path) -> Vec<String> {
-    let mut names: Vec<String> = git::line(root, &["remote"])
-        .map(|listing| {
-            listing
-                .lines()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(index) = names.iter().position(|name| name == "origin") {
-        let origin = names.remove(index);
-        names.insert(0, origin);
+    git::line(root, &["remote", "-v"])
+        .map(|listing| parse_remote_listing(&listing))
+        .unwrap_or_default()
+}
+
+fn parse_remote_listing(listing: &str) -> Vec<String> {
+    let mut entries: Vec<(&str, &str)> = Vec::new();
+    for line in listing.lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let Some(url) = rest.trim_end().strip_suffix(" (fetch)") else {
+            continue;
+        };
+        let url = url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        entries.push((name, url));
     }
-    let mut urls = Vec::new();
-    for name in names {
-        if let Some(url) = git::line(root, &["remote", "get-url", &name]) {
-            if !urls.contains(&url) {
-                urls.push(url);
-            }
+    entries.sort_by_key(|(name, _)| *name != "origin");
+    let mut urls: Vec<String> = Vec::new();
+    for (_, url) in entries {
+        if !urls.iter().any(|existing| existing == url) {
+            urls.push(url.to_string());
         }
     }
     urls
@@ -404,5 +413,67 @@ mod tests {
         assert_eq!(resolved.owner, "ada");
         assert_eq!(resolved.name, "herdr");
         assert_eq!(resolved.slug(), "ada/herdr");
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn parse_remote_listing_keeps_fetch_urls_with_origin_first_and_deduped() {
+        let listing = "\
+upstream\tgit@github.com:Ada/Herdr.git (fetch)\n\
+upstream\tgit@github.com:Ada/Herdr.git (push)\n\
+mirror\thttps://github.com/mirror/herdr.git (fetch)\n\
+origin\thttps://gitlab.com/ada/herdr.git (fetch)\n\
+origin\thttps://push.example.com/ada/herdr.git (push)\n\
+duplicate\thttps://github.com/mirror/herdr.git (fetch)\n";
+        assert_eq!(
+            parse_remote_listing(listing),
+            strings(&[
+                "https://gitlab.com/ada/herdr.git",
+                "git@github.com:Ada/Herdr.git",
+                "https://github.com/mirror/herdr.git",
+            ])
+        );
+        assert!(parse_remote_listing("").is_empty());
+        assert!(parse_remote_listing(" \n\n").is_empty());
+        let push_only = "origin\thttps://github.com/ada/herdr.git (push)\n\
+origin\thttps://github.com/ada/herdr.git (fetch)\n";
+        assert_eq!(
+            parse_remote_listing(push_only),
+            strings(&["https://github.com/ada/herdr.git"])
+        );
+        let ordered = "zeta\thttps://github.com/zeta/herdr.git (fetch)\n\
+alpha\tgit@github.com:alpha/herdr.git (fetch)\n";
+        assert_eq!(
+            parse_remote_listing(ordered),
+            strings(&[
+                "https://github.com/zeta/herdr.git",
+                "git@github.com:alpha/herdr.git",
+            ])
+        );
+    }
+
+    #[test]
+    fn remote_urls_uses_single_listing_and_orders_origin_first() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let repo = TempRepo::new("remote-urls");
+        repo.remote("upstream", "https://github.com/Ada/Herdr.git");
+        repo.remote("mirror", "https://gitlab.com/ada/herdr.git");
+        repo.remote("origin", "https://gitlab.com/ada/herdr.git");
+        assert_eq!(
+            remote_urls(&repo.0),
+            strings(&[
+                "https://gitlab.com/ada/herdr.git",
+                "https://github.com/Ada/Herdr.git",
+            ])
+        );
     }
 }

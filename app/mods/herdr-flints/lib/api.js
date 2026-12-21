@@ -35,15 +35,23 @@ function listCall(limit, options) {
   return { limit: normalizeLimit(limit), options: optionsOf(options) };
 }
 
+function listArgs(command, parsed) {
+  const args = [command, "list", "--limit", String(parsed.limit)];
+  const search =
+    typeof parsed.options.search === "string" ? parsed.options.search.trim() : "";
+  if (search) args.push("--search", search);
+  return args;
+}
+
 export async function fetchIssueList(cwd, limit = 30, options = {}) {
   const parsed = listCall(limit, options);
-  const r = await callCli(["issue", "list", "--limit", String(parsed.limit)], cwd, parsed.options);
+  const r = await callCli(listArgs("issue", parsed), cwd, parsed.options);
   return r.ok ? normalizeIssueList(r.data) : r;
 }
 
 export async function fetchPrList(cwd, limit = 30, options = {}) {
   const parsed = listCall(limit, options);
-  const r = await callCli(["pr", "list", "--limit", String(parsed.limit)], cwd, parsed.options);
+  const r = await callCli(listArgs("pr", parsed), cwd, parsed.options);
   return r.ok ? normalizePrList(r.data) : r;
 }
 

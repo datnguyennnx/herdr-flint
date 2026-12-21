@@ -162,6 +162,16 @@ fn classify_error(kind: &str, message: &str) -> &'static str {
 }
 
 pub fn resolve(repo: &Repo, gh: &str, kind: &str, root: &Value) -> Result<(Value, Value), Failure> {
+    resolve_with_timeline(repo, gh, kind, root, None)
+}
+
+pub fn resolve_with_timeline(
+    repo: &Repo,
+    gh: &str,
+    kind: &str,
+    root: &Value,
+    prefetched_timeline: Option<Result<String, Failure>>,
+) -> Result<(Value, Value), Failure> {
     let root_slug = repo.slug();
     let root_number = root
         .get("subject")
@@ -179,12 +189,18 @@ pub fn resolve(repo: &Repo, gh: &str, kind: &str, root: &Value) -> Result<(Value
         }
     } else if kind == "pr" {
         collect_pr_links(&mut collector, &root_slug, root);
-        let endpoint = format!(
-            "repos/{}/issues/{}/timeline?per_page=100",
-            repo.slug(),
-            root_number
-        );
-        match gh::api_pages(gh, &endpoint) {
+        let timeline = match prefetched_timeline {
+            Some(result) => result,
+            None => {
+                let endpoint = format!(
+                    "repos/{}/issues/{}/timeline?per_page=100",
+                    repo.slug(),
+                    root_number
+                );
+                gh::api_pages(gh, &endpoint).map_err(Failure::from)
+            }
+        };
+        match timeline {
             Ok(raw) => match Value::parse(&raw) {
                 Ok(value) => {
                     if let Some(events) = value.as_arr() {

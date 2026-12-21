@@ -5,13 +5,18 @@ use std::path::Path;
 
 const FIELDS: &str = "number,title,author,labels,updatedAt,url";
 
-pub fn run(repo_dir: &Path, gh: &str, limit: usize) -> Result<Value, Failure> {
+pub fn run(
+    repo_dir: &Path,
+    gh: &str,
+    limit: usize,
+    search: Option<&str>,
+) -> Result<Value, Failure> {
     let repo = repo::resolve(repo_dir)?;
-    run_for(&repo, gh, limit)
+    run_for(&repo, gh, limit, search)
 }
 
-fn run_for(repo: &Repo, gh: &str, limit: usize) -> Result<Value, Failure> {
-    let raw = gh::array(Path::new(gh), &gh_args(repo, limit)).map_err(Failure::from)?;
+fn run_for(repo: &Repo, gh: &str, limit: usize, search: Option<&str>) -> Result<Value, Failure> {
+    let raw = gh::array(Path::new(gh), &gh_args(repo, limit, search)).map_err(Failure::from)?;
     let items = parse_items(&raw)?;
     Ok(envelope(repo, items))
 }
@@ -25,8 +30,8 @@ fn parse_items(raw: &str) -> Result<Value, Failure> {
     Ok(value)
 }
 
-fn gh_args(repo: &Repo, limit: usize) -> Vec<String> {
-    vec![
+fn gh_args(repo: &Repo, limit: usize, search: Option<&str>) -> Vec<String> {
+    let mut args = vec![
         "issue".to_string(),
         "list".to_string(),
         "--repo".to_string(),
@@ -35,9 +40,14 @@ fn gh_args(repo: &Repo, limit: usize) -> Vec<String> {
         "open".to_string(),
         "--limit".to_string(),
         limit.to_string(),
-        "--json".to_string(),
-        FIELDS.to_string(),
-    ]
+    ];
+    if let Some(search) = search {
+        args.push("--search".to_string());
+        args.push(search.to_string());
+    }
+    args.push("--json".to_string());
+    args.push(FIELDS.to_string());
+    args
 }
 
 fn envelope(repo: &Repo, items: Value) -> Value {
@@ -132,7 +142,38 @@ mod tests {
         .iter()
         .map(|arg| arg.to_string())
         .collect();
-        assert_eq!(gh_args(&repo, 30), expected);
+        let args = gh_args(&repo, 30, None);
+        assert_eq!(args, expected);
+        assert!(!args.iter().any(|arg| arg == "--search"));
+    }
+
+    #[test]
+    fn list_args_append_search_before_json() {
+        let repo = repo::sample();
+        let args = gh_args(&repo, 30, Some("fix crash"));
+        let expected: Vec<String> = [
+            "issue",
+            "list",
+            "--repo",
+            "ada/herdr",
+            "--state",
+            "open",
+            "--limit",
+            "30",
+            "--search",
+            "fix crash",
+            "--json",
+            "number,title,author,labels,updatedAt,url",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        assert_eq!(args, expected);
+        let search = args.iter().position(|arg| arg == "--search").unwrap();
+        let json = args.iter().position(|arg| arg == "--json").unwrap();
+        assert_eq!(args[search + 1], "fix crash");
+        assert!(search < json);
+        assert_eq!(args.iter().filter(|arg| arg.contains("fix")).count(), 1);
     }
 
     #[test]
@@ -142,7 +183,7 @@ mod tests {
         );
         let gh = FakeGh::new("issue-list-args", &script);
         let repo = repo::sample();
-        run_for(&repo, gh.path.to_str().unwrap(), 30).unwrap();
+        run_for(&repo, gh.path.to_str().unwrap(), 30, None).unwrap();
         let recorded = std::fs::read_to_string(format!("{}.args", gh.path.display())).unwrap();
         let args: Vec<&str> = recorded.lines().collect();
         assert_eq!(
@@ -163,11 +204,29 @@ mod tests {
     }
 
     #[test]
+    fn run_for_passes_search_as_one_argument() {
+        let script = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > \"$0.args\"\nprintf '%s' '{ISSUES_JSON}'\n"
+        );
+        let gh = FakeGh::new("issue-list-search-args", &script);
+        let repo = repo::sample();
+        run_for(&repo, gh.path.to_str().unwrap(), 30, Some("fix crash")).unwrap();
+        let recorded = std::fs::read_to_string(format!("{}.args", gh.path.display())).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        let search = args.iter().position(|arg| *arg == "--search").unwrap();
+        let json = args.iter().position(|arg| *arg == "--json").unwrap();
+        assert_eq!(args[search], "--search");
+        assert_eq!(args[search + 1], "fix crash");
+        assert!(search < json);
+        assert_eq!(args.iter().filter(|arg| arg.contains("fix")).count(), 1);
+    }
+
+    #[test]
     fn payload_has_the_issue_list_envelope() {
         let script = format!("#!/bin/sh\nprintf '%s' '{ISSUES_JSON}'\n");
         let gh = FakeGh::new("issue-list-payload", &script);
         let repo = repo::sample();
-        let value = run_for(&repo, gh.path.to_str().unwrap(), 30).unwrap();
+        let value = run_for(&repo, gh.path.to_str().unwrap(), 30, None).unwrap();
         let expected = format!(
             r#"{{"schemaVersion":"flints.issue.list/v1","kind":"issue","workspace":{{"root":"/tmp/herdr-flints","owner":"ada","repo":"herdr"}},"items":{ISSUES_JSON},"capabilities":{{"read":true,"write":false}}}}"#
         );

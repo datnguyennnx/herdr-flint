@@ -1,12 +1,13 @@
 import { View, div } from "gpui-kit";
-import { v_flex } from "gpui-base";
+import { v_flex, InputState } from "gpui-base";
 import {
   theme, run, closeOverlay, focused, window, exec, checking, settings, nextCommand,
 } from "herdr";
 import { fetchIssueList, fetchPrList, fetchIssueDetail, fetchPrDetail } from "./lib/api.js";
+import { filterItems } from "./lib/search.js";
 import {
   LIST_STALE_MS, DETAIL_STALE_MS, CACHE, cachePut, listCacheKey, detailCacheKey,
-  findListCache, findDetailCache,
+  findListCache, findDetailCache, sharedInflight,
 } from "./core/cache.js";
 import { viewProps, resolveCwd, isOwnPaneFocused, isPaneInActiveTab } from "./core/context.js";
 import {
@@ -32,11 +33,16 @@ const POLL_INTERVAL_MS = 30000;
 const POLL_BACKOFF_MAX_MS = 5 * 60 * 1000;
 const FOCUS_WALK_MAX = 10;
 const FOCUS_WALK_DELAY_MS = 120;
+const SEARCH_DEBOUNCE_MS = 250;
 const DOWN_KEYS = new Set(["down", "arrowdown", "j"]);
 const UP_KEYS = new Set(["up", "arrowup", "k"]);
 
 function errorText(err) {
   return String(err && err.message ? err.message : err);
+}
+
+function normalizeSearchQuery(value) {
+  return typeof value === "string" ? value.trim() : value == null ? "" : String(value).trim();
 }
 
 function notifyCx(cx) {
@@ -69,6 +75,10 @@ export default class FlintsPanel extends View {
     this.issueGen = 0;
     this.prGen = 0;
     this.listInflight = { issues: false, prs: false };
+    this.listInflightQuery = { issues: null, prs: null };
+    this.pendingList = { issues: null, prs: null };
+    this.searchTimer = null;
+    this.searchGen = 0;
     this.detailInflight = false;
     this.opening = false;
     this.focusWalk = false;
@@ -99,6 +109,7 @@ export default class FlintsPanel extends View {
       solveAgentsError: getSolveAgentsError(),
       solveLastAgentKey: getLastSolveAgentKey(),
     };
+    if (!this.isDetail) this.initSearchInput(cx);
     if (this.isChecking) return;
     if (this.isOverlay || (this.isDetail && isOwnPaneFocused(p.pane))) this.focusSelf();
     this.load(cx);
@@ -131,6 +142,8 @@ export default class FlintsPanel extends View {
 
   async close(_cx) {
     this.closed = true;
+    this.searchGen += 1;
+    this.cancelSearchTimer();
     try { this.poll?.cancel?.(); } catch {}
     try { this.commandTask?.cancel?.(); } catch {}
     try { this.handle?.release?.(); } catch {}
@@ -145,6 +158,119 @@ export default class FlintsPanel extends View {
   setState(patch, cx) {
     this.state = { ...this.state, ...patch };
     if (cx) notifyCx(cx);
+  }
+
+  searchQueryText() {
+    const raw = this.state.query ?? this.state.searchQuery ?? "";
+    return typeof raw === "string" ? raw : raw == null ? "" : String(raw);
+  }
+
+  syncSearchInput(value) {
+    const input = this.searchInput;
+    if (!input || typeof input.set_value !== "function") return;
+    try {
+      const current = typeof input.value === "function" ? input.value() : null;
+      if (current !== value) input.set_value(value);
+    } catch {}
+  }
+
+  initSearchInput(cx) {
+    this.searchInput = null;
+    if (!InputState || typeof InputState.new !== "function") return;
+    let input = null;
+    try {
+      input = InputState.new({ value: "", placeholder: "Search issues and pull requests" });
+    } catch {
+      return;
+    }
+    if (!input) return;
+    this.searchInput = input;
+    const valueOf = () => {
+      try {
+        return typeof input.value === "function" ? input.value() : "";
+      } catch {
+        return "";
+      }
+    };
+    try {
+      input.on("change", (_event, eventCx) => {
+        this.setSearchQuery(valueOf(), eventCx || cx);
+      });
+      input.on("submit", (_event, eventCx) => {
+        this.submitSearch(valueOf(), eventCx || cx);
+      });
+      input.on("focus", (_event, eventCx) => this.setSearchFocused(true, eventCx || cx));
+      input.on("blur", (_event, eventCx) => this.setSearchFocused(false, eventCx || cx));
+    } catch {}
+  }
+
+  cancelSearchTimer() {
+    const task = this.searchTimer;
+    this.searchTimer = null;
+    if (task && typeof task.cancel === "function") {
+      try { task.cancel(); } catch {}
+    }
+  }
+
+  scheduleSearch(cx) {
+    this.cancelSearchTimer();
+    const generation = (this.searchGen += 1);
+    const next = normalizeSearchQuery(this.state.query);
+    const server = normalizeSearchQuery(this.state.serverQuery);
+    if (next === server) return;
+    const timer = cx && cx.timer;
+    if (!timer || typeof timer.after !== "function") return;
+    try {
+      this.searchTimer = timer.after(
+        SEARCH_DEBOUNCE_MS,
+        (tickCx) => {
+          this.searchTimer = null;
+          if (generation !== this.searchGen || this.closed) return;
+          const latest = normalizeSearchQuery(this.searchQueryText());
+          const current = normalizeSearchQuery(this.state.serverQuery);
+          if (latest === current) return;
+          this.submitSearch(latest, tickCx);
+        },
+        { owner: this },
+      );
+    } catch {
+      this.searchTimer = null;
+    }
+  }
+
+  setSearchQuery(query, cx) {
+    const text = typeof query === "string" ? query : query == null ? "" : String(query);
+    this.syncSearchInput(text);
+    this.setState({ query: text, selected: 0 }, cx);
+    this.scheduleSearch(cx);
+  }
+
+  setSearchFocused(focused, cx) {
+    this.setState({ searchFocused: Boolean(focused) }, cx);
+  }
+
+  submitSearch(query, cx) {
+    this.cancelSearchTimer();
+    this.searchGen += 1;
+    const text = normalizeSearchQuery(query);
+    this.setState({ query: text, serverQuery: text, selected: 0 }, cx);
+    this.syncSearchInput(text);
+    const kind = this.state.tab === "prs" ? "prs" : "issues";
+    this.loadList(kind, cx, { force: true, search: text });
+  }
+
+  clearSearch(cx) {
+    this.cancelSearchTimer();
+    this.searchGen += 1;
+    const kind = this.state.tab === "prs" ? "prs" : "issues";
+    this.setState({ query: "", serverQuery: "", selected: 0 }, cx);
+    this.syncSearchInput("");
+    this.loadList(kind, cx, { force: false, search: "" });
+  }
+
+  blurSearch(cx) {
+    try { this.searchInput?.blur?.(); } catch {}
+    this.setSearchFocused(false, cx);
   }
 
   solveFailure(error, cx) {
@@ -194,19 +320,28 @@ export default class FlintsPanel extends View {
     return this.loadList(this.state.tab, cx, opts);
   }
 
-  loadList(kind, cx, { force = false } = {}) {
+  loadList(kind, cx, { force = false, reason, search } = {}) {
     if (kind !== "issues" && kind !== "prs") return;
     const isPrs = kind === "prs";
     const flag = isPrs ? "prs" : "issues";
-    if (this.listInflight[flag]) return;
     const cwd = this.cwdValue;
+    const searchText = normalizeSearchQuery(
+      search !== undefined ? search : (this.state.serverQuery ?? this.searchQueryText()),
+    );
     const cache = isPrs ? CACHE.prs : CACHE.list;
-    const cached = cwd ? findListCache(cache, kind, cwd, this.state.repo) : null;
+    const cached = cwd ? findListCache(cache, kind, cwd, this.state.repo, searchText) : null;
     if (cached) {
       this.showCachedList(kind, cached);
-      cx.notify();
-      if (!force && Date.now() - (cached.at || 0) < LIST_STALE_MS) return;
+      if (cx && typeof cx.notify === "function") cx.notify();
     }
+    if (this.listInflight[flag]) {
+      if (searchText !== this.listInflightQuery[flag]) {
+        this.pendingList[flag] = { force, reason, search: searchText };
+        isPrs ? (this.prGen += 1) : (this.issueGen += 1);
+      }
+      return;
+    }
+    if (cached && !force && reason !== "poll" && Date.now() - (cached.at || 0) < LIST_STALE_MS) return;
     if (!cwd) {
       const stale = Boolean(cached) || this.listLoaded[flag];
       this.setState(
@@ -223,20 +358,35 @@ export default class FlintsPanel extends View {
     }
     const generation = isPrs ? (this.prGen += 1) : (this.issueGen += 1);
     this.listInflight[flag] = true;
+    this.listInflightQuery[flag] = searchText;
+    const inflightKey = `list|${listCacheKey(kind, cwd, this.state.repo, searchText)}`;
     const runLoad = async (spawned) => {
       let payload;
       try {
-        payload = isPrs ? await fetchPrList(cwd) : await fetchIssueList(cwd);
+        payload = await sharedInflight(
+          inflightKey,
+          () =>
+            isPrs
+              ? fetchPrList(cwd, 30, { search: searchText })
+              : fetchIssueList(cwd, 30, { search: searchText }),
+        );
       } catch (err) {
         payload = { ok: false, error: "exec", message: errorText(err) };
       }
+      let changed = false;
       if (generation === (isPrs ? this.prGen : this.issueGen)) {
-        this.applyListPayload(kind, payload, cwd, cached);
+        changed = this.applyListPayload(kind, payload, cwd, cached, searchText);
       }
       this.listInflight[flag] = false;
-      notifyCx(spawned);
+      this.listInflightQuery[flag] = null;
+      if (changed) notifyCx(spawned);
+      const pending = this.pendingList[flag];
+      if (pending) {
+        this.pendingList[flag] = null;
+        this.loadList(kind, spawned, pending);
+      }
     };
-    try { cx.spawn(runLoad); } catch (err) { this.listInflight[flag] = false; this.fail(err, cx); }
+    try { cx.spawn(runLoad); } catch (err) { this.listInflight[flag] = false; this.listInflightQuery[flag] = null; this.fail(err, cx); }
   }
 
   findTargetInItems(target, items, kind, repo) {
@@ -258,7 +408,7 @@ export default class FlintsPanel extends View {
     };
   }
 
-  applyListPayload(kind, payload, cwd, cached) {
+  applyListPayload(kind, payload, cwd, cached, searchText = "") {
     const isPrs = kind === "prs";
     const flag = isPrs ? "prs" : "issues";
     const cache = isPrs ? CACHE.prs : CACHE.list;
@@ -273,7 +423,7 @@ export default class FlintsPanel extends View {
             : { loading: false, error, items: [], stale: false },
         );
         this.recordLoadOutcome(false);
-        return;
+        return true;
       }
       const items = isPrs ? this.state.prItems : this.state.items;
       const selected = Math.min(this.state.selected, Math.max((items?.length || 0) - 1, 0));
@@ -283,15 +433,31 @@ export default class FlintsPanel extends View {
           : { loading: false, error, selected, stale: true },
       );
       this.recordLoadOutcome(false);
-      return;
+      return true;
     }
     const prevRepo = normalizeRepoInfo(this.state.repo);
     const repo = normalizeRepoInfo(payload.repo) ?? prevRepo;
     const repoChanged = Boolean(prevRepo && repo && !sameRepoIdentity(prevRepo, repo));
     const items = Array.isArray(payload.items) ? payload.items : [];
+    const currentItems = isPrs ? this.state.prItems : this.state.items;
+    const currentList = Array.isArray(currentItems) ? currentItems : [];
+    const fp = fingerprint({ repo, items });
+    const currentFp = fingerprint({ repo: this.state.repo, items: currentList });
+    const hasError = isPrs ? this.state.prError : this.state.error;
+    const isLoading = isPrs ? this.state.prLoading : this.state.loading;
+    const unchanged =
+      fp !== null && fp === currentFp && !repoChanged && !hasError && !isLoading &&
+      this.state.stale !== true;
+    if (unchanged) {
+      this.listLoaded[flag] = true;
+      cachePut(cache, listCacheKey(kind, cwd, repo, searchText), { repo, items, at: now });
+      this.recordLoadOutcome(true);
+      return false;
+    }
     const active = this.state.tab === kind;
     const base = repoChanged ? 0 : this.state.selected;
-    const selected = active ? Math.min(base, Math.max(items.length - 1, 0)) : base;
+    const visibleCount = filterItems(items, this.searchQueryText()).length;
+    const selected = active ? Math.min(base, Math.max(visibleCount - 1, 0)) : base;
     const solve = this.retainedTarget(this.state.solveTarget, items, kind, repo, repoChanged);
     if (isPrs) {
       this.setState({
@@ -305,8 +471,9 @@ export default class FlintsPanel extends View {
       });
     }
     this.listLoaded[flag] = true;
-    cachePut(cache, listCacheKey(kind, cwd, repo), { repo, items, at: now });
+    cachePut(cache, listCacheKey(kind, cwd, repo, searchText), { repo, items, at: now });
     this.recordLoadOutcome(true);
+    return true;
   }
 
   showCachedList(kind, cached) {
@@ -317,7 +484,8 @@ export default class FlintsPanel extends View {
     const repoChanged = Boolean(this.state.repo && repo && !sameRepoIdentity(this.state.repo, repo));
     const active = this.state.tab === kind;
     const base = repoChanged ? 0 : this.state.selected;
-    const selected = active ? Math.min(base, Math.max(items.length - 1, 0)) : base;
+    const visibleCount = filterItems(items, this.searchQueryText()).length;
+    const selected = active ? Math.min(base, Math.max(visibleCount - 1, 0)) : base;
     const solve = this.retainedTarget(this.state.solveTarget, items, kind, repo, repoChanged);
     if (isPrs) {
       this.setState({
@@ -376,10 +544,14 @@ export default class FlintsPanel extends View {
     const existing = Boolean(cached) || this.detailLoaded || Boolean(this.state.issue || this.state.pr);
     if (!existing) this.setState({ loading: true, error: null }, cx);
     this.detailInflight = true;
+    const inflightKey = `detail|${detailCacheKey(kind, cwd, this.number, this.state.repo)}`;
     const runLoad = async (spawned) => {
       let payload;
       try {
-        payload = isPr ? await fetchPrDetail(cwd, this.number) : await fetchIssueDetail(cwd, this.number);
+        payload = await sharedInflight(
+          inflightKey,
+          () => (isPr ? fetchPrDetail(cwd, this.number) : fetchIssueDetail(cwd, this.number)),
+        );
       } catch (err) {
         payload = { ok: false, error: "exec", message: errorText(err) };
       }
@@ -547,7 +719,8 @@ export default class FlintsPanel extends View {
 
   activeItems() {
     const items = this.state.tab === "prs" ? this.state.prItems : this.state.items;
-    return Array.isArray(items) ? items : [];
+    const list = Array.isArray(items) ? items : [];
+    return filterItems(list, this.searchQueryText());
   }
 
   move(delta, cx) {
@@ -680,12 +853,17 @@ export default class FlintsPanel extends View {
         this.setState({ solveMenuOpen: false, solveTarget: null }, cx);
         return;
       }
+      if (!this.isDetail) {
+        if (normalizeSearchQuery(this.searchQueryText())) return this.clearSearch(cx);
+        if (this.state.searchFocused) return this.blurSearch(cx);
+      }
       if (this.isDetail) return this.closePane(cx);
       const overlay = viewProps().overlay;
       if (overlay) closeOverlay(overlay);
       return;
     }
     if (this.isDetail) return;
+    if (this.state.searchFocused) return;
     if (DOWN_KEYS.has(key)) return this.move(1, cx);
     if (UP_KEYS.has(key)) return this.move(-1, cx);
     if (key === "enter" && !event?.is_held) this.open(this.state.selected, cx);
@@ -950,7 +1128,13 @@ export default class FlintsPanel extends View {
     const t = theme();
     const c = tokens(t);
     const state = this.state;
-    const frame = { theme: t, state, actions: this.actions(), mode: viewProps().mode };
+    const frame = {
+      theme: t,
+      state,
+      actions: this.actions(),
+      mode: viewProps().mode,
+      searchInput: this.searchInput,
+    };
     if (this.isDetail) {
       const detail = this.isPrKind ? renderPrDetail(frame) : renderDetail(frame);
       const children = [];

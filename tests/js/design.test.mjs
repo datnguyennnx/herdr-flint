@@ -109,6 +109,43 @@ export const Popup = {
 export const TextView = { markdown() { return makeElement(); } };
 export const Editor = { new() { return makeElement(); } };
 export const EditorState = { new() { return makeElement(); } };
+export const InputState = {
+  new(options = {}) {
+    let current = typeof options.value === "string" ? options.value : "";
+    const handlers = new Map();
+    return {
+      value() { return current; },
+      set_value(next) { current = typeof next === "string" ? next : String(next ?? ""); },
+      replace(next) { current = typeof next === "string" ? next : String(next ?? ""); },
+      content() { return { text: current, tokens: [], source: null }; },
+      tokens() { return []; },
+      selected_range() { return { start: current.length, end: current.length }; },
+      set_selected_range() {},
+      replace_with_token() {},
+      replace_range_with_token() {},
+      on(event, handler) {
+        if (!handlers.has(event)) handlers.set(event, []);
+        handlers.get(event).push(handler);
+        return true;
+      },
+      focus() {},
+      blur() {},
+      release() { return true; },
+      set_step() {},
+      set_min() {},
+      set_max() {},
+      set_masked() {},
+      set_loading() {},
+    };
+  },
+};
+export const Input = {
+  new(state) {
+    const el = makeElement();
+    el.calls.push(["input_state", state]);
+    return el;
+  },
+};
 `;
 const HERDR = `
 export const exec = async () => ({ code: 0, stdout: "", stderr: "" });
@@ -505,6 +542,129 @@ function collectElements(root, out = []) {
   return out;
 }
 
+function collectText(root, out = []) {
+  if (typeof root === "string") {
+    out.push(root);
+    return out;
+  }
+  if (!root || typeof root !== "object") return out;
+  if (Array.isArray(root)) {
+    for (const item of root) collectText(item, out);
+    return out;
+  }
+  if (Array.isArray(root.items)) {
+    for (const item of root.items) collectText(item, out);
+  }
+  return out;
+}
+
+function makeSearchInput(value = "") {
+  let current = value;
+  const handlers = new Map();
+  return {
+    value() { return current; },
+    set_value(next) { current = String(next ?? ""); },
+    replace(next) { current = String(next ?? ""); },
+    content() { return { text: current, tokens: [], source: null }; },
+    tokens() { return []; },
+    selected_range() { return { start: current.length, end: current.length }; },
+    set_selected_range() {},
+    replace_with_token() {},
+    replace_range_with_token() {},
+    on(event, handler) {
+      const list = handlers.get(event) || [];
+      list.push(handler);
+      handlers.set(event, list);
+      return true;
+    },
+    focus() {},
+    blur() {},
+    release() { return true; },
+    set_step() {},
+    set_min() {},
+    set_max() {},
+    set_masked() {},
+    set_loading() {},
+  };
+}
+
+const SAMPLE_ISSUES = [
+  { number: 7, title: "Fix login bug", author: "ada", labels: [], updatedAt: null },
+  { number: 8, title: "Update docs", author: "bob", labels: [], updatedAt: null },
+];
+
+const SAMPLE_PRS = [
+  {
+    number: 12,
+    title: "Add widget",
+    author: "ada",
+    labels: [],
+    updatedAt: null,
+    headRefName: "feat",
+    baseRefName: "main",
+  },
+  {
+    number: 13,
+    title: "Fix docs",
+    author: "bob",
+    labels: [],
+    updatedAt: null,
+    headRefName: "fix",
+    baseRefName: "main",
+  },
+];
+
+function listFrame({
+  tab = "issues",
+  items = SAMPLE_ISSUES,
+  prItems = SAMPLE_PRS,
+  query,
+  mode,
+  searchFocused = false,
+  searchInput,
+  state: patch,
+} = {}) {
+  const input = searchInput || makeSearchInput(query ?? "");
+  const effectiveQuery = query ?? input.value();
+  const state = {
+    tab,
+    repo: { owner: "ada", repo: "herdr" },
+    items,
+    prItems,
+    selected: 0,
+    searchQuery: effectiveQuery,
+    searchFocused,
+    solveAgents: [],
+    solveAgentsLoaded: true,
+    ...patch,
+  };
+  return {
+    theme: SAMPLE_THEME,
+    state,
+    actions: { ...ACTIONS },
+    mode,
+    searchInput: input,
+    searchFocused,
+  };
+}
+
+function renderShape(root) {
+  if (typeof root === "string") return root;
+  if (!root || typeof root !== "object") return null;
+  if (Array.isArray(root)) return root.map(renderShape).filter((item) => item != null);
+  if (!Array.isArray(root.calls)) return null;
+  const calls = root.calls.map((call) => [
+    call[0],
+    ...call.slice(1).filter(
+      (arg) => typeof arg === "string" || typeof arg === "number" || typeof arg === "boolean",
+    ),
+  ]);
+  const items = Array.isArray(root.items)
+    ? root.items.map(renderShape).filter((item) => item != null)
+    : [];
+  return { calls, items };
+}
+
 test("solver menus in detail, list, and PR detail anchor downward", () => {
   const state = {
     tab: "issues",
@@ -594,4 +754,117 @@ test("main shell rounds and clips itself without a focus border", () => {
   assert.ok(!hasCall(shell, "border_1"));
   assert.ok(!hasCall(shell, "border_color"));
   assert.ok(!hasCall(shell, "focus"));
+});
+
+test("list header exposes the shared search region across tabs and display modes", () => {
+  const modes = [
+    { label: "dropdown", mode: "dropdown" },
+    { label: "dialog", mode: "dialog" },
+    { label: "default", mode: undefined },
+    { label: "palette", mode: "palette" },
+  ];
+  for (const tab of ["issues", "prs"]) {
+    for (const { label, mode } of modes) {
+      const searchInput = makeSearchInput("Fix");
+      const tree = listView.renderList(
+        listFrame({ tab, query: "Fix", mode, searchInput }),
+      );
+      const elements = collectElements(tree);
+      const searchRegion = elements.find((el) => hasCall(el, "role", "search"));
+      assert.ok(searchRegion, `${tab}/${label} renders a role=search region`);
+      const input = elements.find((el) => hasCall(el, "input_state", searchInput));
+      assert.ok(input, `${tab}/${label} uses Input.new(searchInput)`);
+      assert.ok(
+        hasCall(input, "accessibility_label", "Search issues and pull requests"),
+        `${tab}/${label} labels the search input`,
+      );
+      assert.ok(
+        collectElements(searchRegion).includes(input),
+        `${tab}/${label} nests the search input inside the search region`,
+      );
+      const clear = elements.find((el) => hasCall(el, "id", "flints-search-clear"));
+      assert.ok(clear, `${tab}/${label} renders a clear button for a non-empty query`);
+      assert.ok(
+        hasCall(clear, "accessibility_label", "Clear search"),
+        `${tab}/${label} labels the clear button`,
+      );
+      assert.ok(hasCall(clear, "on_click"), `${tab}/${label} wires the clear button`);
+    }
+  }
+});
+
+test("list search clear button is visible only when the query is non-empty", () => {
+  for (const tab of ["issues", "prs"]) {
+    const empty = listView.renderList(listFrame({ tab, query: "", mode: "dropdown" }));
+    assert.ok(
+      !collectElements(empty).some((el) => hasCall(el, "id", "flints-search-clear")),
+      `${tab} hides clear when query is empty`,
+    );
+    const active = listView.renderList(listFrame({ tab, query: "Fix", mode: "dropdown" }));
+    assert.ok(
+      collectElements(active).some((el) => hasCall(el, "id", "flints-search-clear")),
+      `${tab} shows clear when query is present`,
+    );
+  }
+});
+
+test("list search filters rendered issues and pull requests by query", () => {
+  const issueTree = listView.renderList(
+    listFrame({ tab: "issues", query: "login", mode: "dropdown" }),
+  );
+  const issueLabels = collectElements(issueTree).flatMap((el) =>
+    el.calls
+      .filter((call) => call[0] === "accessibility_label")
+      .map((call) => call[1]),
+  );
+  assert.ok(issueLabels.includes("Issue #7: Fix login bug"));
+  assert.ok(!issueLabels.includes("Issue #8: Update docs"));
+
+  const prTree = listView.renderList(
+    listFrame({ tab: "prs", query: "widget", mode: "dropdown" }),
+  );
+  const prLabels = collectElements(prTree).flatMap((el) =>
+    el.calls
+      .filter((call) => call[0] === "accessibility_label")
+      .map((call) => call[1]),
+  );
+  assert.ok(prLabels.includes("Pull request #12: Add widget"));
+  assert.ok(!prLabels.includes("Pull request #13: Fix docs"));
+});
+
+test("list search shows empty-match messages and handles empty lists", () => {
+  const issues = listView.renderList(
+    listFrame({ tab: "issues", query: "zzz", mode: "dialog" }),
+  );
+  assert.ok(collectText(issues).includes("No issues match “zzz”."));
+
+  const prs = listView.renderList(
+    listFrame({ tab: "prs", query: "zzz", mode: "dialog" }),
+  );
+  assert.ok(collectText(prs).includes("No pull requests match “zzz”."));
+
+  assert.doesNotThrow(() =>
+    listView.renderList(listFrame({ tab: "issues", items: [], query: "zzz" })),
+  );
+  assert.doesNotThrow(() =>
+    listView.renderList(listFrame({ tab: "prs", prItems: [], query: "zzz" })),
+  );
+  const empty = listView.renderList(listFrame({ tab: "issues", items: [], query: "" }));
+  assert.ok(collectText(empty).includes("No open issues."));
+});
+
+test("list search header reflects the searchFocused state from the frame", () => {
+  const base = { tab: "issues", query: "login", mode: "dropdown" };
+  const focused = listView.renderList(listFrame({ ...base, searchFocused: true }));
+  const blurred = listView.renderList(listFrame({ ...base, searchFocused: false }));
+  for (const tree of [focused, blurred]) {
+    const elements = collectElements(tree);
+    assert.ok(elements.some((el) => hasCall(el, "role", "search")));
+    assert.ok(elements.some((el) => hasCall(el, "id", "flints-search-clear")));
+  }
+  assert.notEqual(
+    JSON.stringify(renderShape(focused)),
+    JSON.stringify(renderShape(blurred)),
+    "searchFocused changes the rendered list header",
+  );
 });
